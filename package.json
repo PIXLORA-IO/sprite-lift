@@ -4,13 +4,13 @@
   "description": "Lift every sprite off an illustrated asset sheet. Automatic background, grid, frame, and label removal with clean transparent PNG cutouts and a JSON manifest. Offline, pure JavaScript, zero native dependencies.",
   "license": "MIT",
   "author": "PIXLORA (https://pixlora.io.vn)",
-  "homepage": "https://github.com/choice369/sprite-lift#readme",
+  "homepage": "https://github.com/PIXLORA-IO/sprite-lift#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/choice369/sprite-lift.git"
+    "url": "git+https://github.com/PIXLORA-IO/sprite-lift.git"
   },
   "bugs": {
-    "url": "https://github.com/choice369/sprite-lift/issues"
+    "url": "https://github.com/PIXLORA-IO/sprite-lift/issues"
   },
   "type": "module",
   "main": "./dist/index.cjs",

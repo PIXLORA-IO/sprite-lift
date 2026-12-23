@@ -1,0 +1,273 @@
+import type {
+  BackgroundDetection,
+  DetectBackgroundOptions,
+  RGB,
+  RgbaImage,
+} from '../types';
+import { labelComponents } from './components';
+import { assertInteger, assertNumber, assertRgbaImage, normalizeColorValue } from './utils';
+
+function medianFromHistogram(hist: Int32Array, count: number): number {
+  const lowerRank = (count - 1) >> 1;
+  const upperRank = count >> 1;
+  let acc = 0;
+  let lower = 0;
+  let upper = 0;
+  let foundLower = false;
+  for (let value = 0; value < 256; value += 1) {
+    acc += hist[value] as number;
+    if (!foundLower && acc > lowerRank) {
+      lower = value;
+      foundLower = true;
+    }
+    if (acc > upperRank) {
+      upper = value;
+      break;
+    }
+  }
+  return (lower + upper) / 2;
+}
+
+interface MedianSeedResult {
+  center: RGB;
+  count: number;
+}
+
+function medianColor(
+  data: Uint8ClampedArray,
+  n: number,
+  predicate: (offset: number) => boolean,
+): MedianSeedResult {
+  const histR = new Int32Array(256);
+  const histG = new Int32Array(256);
+  const histB = new Int32Array(256);
+  let count = 0;
+  for (let i = 0; i < n; i += 1) {
+    const o = i * 4;
+    if (!predicate(o)) continue;
+    histR[data[o] as number] = (histR[data[o] as number] as number) + 1;
+    histG[data[o + 1] as number] = (histG[data[o + 1] as number] as number) + 1;
+    histB[data[o + 2] as number] = (histB[data[o + 2] as number] as number) + 1;
+    count += 1;
+  }
+  if (count === 0) {
+    return { center: { r: 0, g: 0, b: 0 }, count: 0 };
+  }
+  return {
+    center: {
+      r: medianFromHistogram(histR, count),
+      g: medianFromHistogram(histG, count),
+      b: medianFromHistogram(histB, count),
+    },
+    count,
+  };
+}
+
+/**
+ * Detects the flat sheet background.
+ *
+ * The inner background is the dominant quantized color in the central 92% of
+ * the image, refined to the median color of all pixels within `innerTolerance`
+ * (default 26). The outer margin is the dominant border-ring color, and any
+ * border-connected component within `outerTolerance` (default 28) is also
+ * treated as background. Pass `background` to skip auto-detection entirely.
+ */
+export function detectBackground(
+  image: RgbaImage,
+  options: DetectBackgroundOptions = {},
+): BackgroundDetection {
+  assertRgbaImage(image);
+  const { width, height, data } = image;
+  const n = width * height;
+
+  const innerTolerance = assertNumber(
+    options.innerTolerance ?? 26,
+    'innerTolerance',
+    0,
+  );
+  const outerTolerance = assertNumber(
+    options.outerTolerance ?? 28,
+    'outerTolerance',
+    0,
+  );
+  const minBackgroundArea = assertInteger(
+    options.minBackgroundArea ?? 300,
+    'minBackgroundArea',
+    0,
+  );
+
+  if (options.background !== undefined) {
+    const color = normalizeColorValue(options.background, 'background');
+    const mask = new Uint8Array(n);
+    const limit = innerTolerance * innerTolerance;
+    for (let i = 0; i < n; i += 1) {
+      const o = i * 4;
+      const dr = (data[o] as number) - color.r;
+      const dg = (data[o + 1] as number) - color.g;
+      const db = (data[o + 2] as number) - color.b;
+      if (dr * dr + dg * dg + db * db <= limit) mask[i] = 1;
+    }
+    return {
+      inner: { ...color },
+      outer: { ...color },
+      explicit: true,
+      mask,
+    };
+  }
+
+  // ---- inner background: dominant flat color in the inner region, then median ----
+  let x0 = Math.floor(width * 0.04);
+  let x1 = Math.floor(width * 0.96);
+  let y0 = Math.floor(height * 0.04);
+  let y1 = Math.floor(height * 0.96);
+  if (x1 <= x0) {
+    x0 = 0;
+    x1 = width;
+  }
+  if (y1 <= y0) {
+    y0 = 0;
+    y1 = height;
+  }
+  const innerCounts = new Int32Array(32768);
+  for (let y = y0; y < y1; y += 1) {
+    const row = y * width;
+    for (let x = x0; x < x1; x += 1) {
+      const o = (row + x) * 4;
+      const key =
+        (((data[o] as number) >> 3) << 10) |
+        (((data[o + 1] as number) >> 3) << 5) |
+        ((data[o + 2] as number) >> 3);
+      innerCounts[key] = (innerCounts[key] as number) + 1;
+    }
+  }
+  let topKey = 0;
+  let topCount = -1;
+  for (let key = 0; key < innerCounts.length; key += 1) {
+    const value = innerCounts[key] as number;
+    if (value > topCount) {
+      topCount = value;
+      topKey = key;
+    }
+  }
+  const topColor: RGB = {
+    r: (((topKey >> 10) & 31) << 3) + 4,
+    g: (((topKey >> 5) & 31) << 3) + 4,
+    b: ((topKey & 31) << 3) + 4,
+  };
+
+  const firstSeed = medianColor(data, n, (o) => {
+    return (
+      Math.abs((data[o] as number) - topColor.r) <= 14 &&
+      Math.abs((data[o + 1] as number) - topColor.g) <= 14 &&
+      Math.abs((data[o + 2] as number) - topColor.b) <= 14
+    );
+  });
+  let innerCenter = firstSeed.count > 0 ? firstSeed.center : topColor;
+
+  const refine = medianColor(data, n, (o) => {
+    const dr = (data[o] as number) - innerCenter.r;
+    const dg = (data[o + 1] as number) - innerCenter.g;
+    const db = (data[o + 2] as number) - innerCenter.b;
+    return dr * dr + dg * dg + db * db <= innerTolerance * innerTolerance;
+  });
+  if (refine.count > 0) innerCenter = refine.center;
+
+  const innerMask = new Uint8Array(n);
+  {
+    const limit = innerTolerance * innerTolerance;
+    for (let i = 0; i < n; i += 1) {
+      const o = i * 4;
+      const dr = (data[o] as number) - innerCenter.r;
+      const dg = (data[o + 1] as number) - innerCenter.g;
+      const db = (data[o + 2] as number) - innerCenter.b;
+      if (dr * dr + dg * dg + db * db <= limit) innerMask[i] = 1;
+    }
+  }
+
+  const bg = new Uint8Array(n);
+  {
+    const labeling = labelComponents(innerMask, width, height, { connectivity: 8 });
+    const keep = new Uint8Array(labeling.count + 1);
+    for (let label = 1; label <= labeling.count; label += 1) {
+      if ((labeling.stats[label] as { area: number }).area >= minBackgroundArea) {
+        keep[label] = 1;
+      }
+    }
+    for (let i = 0; i < n; i += 1) {
+      const label = labeling.labels[i] as number;
+      if (label !== 0 && keep[label] !== 0) bg[i] = 1;
+    }
+  }
+
+  // ---- outer margin: dominant border-ring color, border-connected only ----
+  const ringCounts = new Int32Array(32768);
+  const addRingPixel = (pixel: number): void => {
+    const o = pixel * 4;
+    const key =
+      (((data[o] as number) >> 3) << 10) |
+      (((data[o + 1] as number) >> 3) << 5) |
+      ((data[o + 2] as number) >> 3);
+    ringCounts[key] = (ringCounts[key] as number) + 1;
+  };
+  for (let x = 0; x < width; x += 1) {
+    addRingPixel(x);
+    addRingPixel((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y += 1) {
+    addRingPixel(y * width);
+    addRingPixel(y * width + width - 1);
+  }
+  let ringKey = 0;
+  let ringBest = -1;
+  for (let key = 0; key < ringCounts.length; key += 1) {
+    const value = ringCounts[key] as number;
+    if (value > ringBest) {
+      ringBest = value;
+      ringKey = key;
+    }
+  }
+  const outerCenter: RGB = {
+    r: (((ringKey >> 10) & 31) << 3) + 4,
+    g: (((ringKey >> 5) & 31) << 3) + 4,
+    b: ((ringKey & 31) << 3) + 4,
+  };
+
+  const outerMask = new Uint8Array(n);
+  {
+    const limit = outerTolerance * outerTolerance;
+    for (let i = 0; i < n; i += 1) {
+      const o = i * 4;
+      const dr = (data[o] as number) - outerCenter.r;
+      const dg = (data[o + 1] as number) - outerCenter.g;
+      const db = (data[o + 2] as number) - outerCenter.b;
+      if (dr * dr + dg * dg + db * db <= limit) outerMask[i] = 1;
+    }
+  }
+  {
+    const labeling = labelComponents(outerMask, width, height, { connectivity: 8 });
+    const borderLabels = new Uint8Array(labeling.count + 1);
+    for (let x = 0; x < width; x += 1) {
+      const top = labeling.labels[x] as number;
+      const bottom = labeling.labels[(height - 1) * width + x] as number;
+      if (top !== 0) borderLabels[top] = 1;
+      if (bottom !== 0) borderLabels[bottom] = 1;
+    }
+    for (let y = 0; y < height; y += 1) {
+      const left = labeling.labels[y * width] as number;
+      const right = labeling.labels[y * width + width - 1] as number;
+      if (left !== 0) borderLabels[left] = 1;
+      if (right !== 0) borderLabels[right] = 1;
+    }
+    for (let i = 0; i < n; i += 1) {
+      const label = labeling.labels[i] as number;
+      if (label !== 0 && borderLabels[label] !== 0) bg[i] = 1;
+    }
+  }
+
+  return {
+    inner: innerCenter,
+    outer: outerCenter,
+    explicit: false,
+    mask: bg,
+  };
+}

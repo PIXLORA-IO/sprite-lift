@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat&labelColor=30363d" alt="License: MIT" /></a>
-  <a href="https://www.npmjs.com/package/sprite-lift"><img src="https://img.shields.io/npm/v/sprite-lift?style=flat&label=npm&labelColor=30363d&color=cb3837" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/sprite-lift"><img src="https://img.shields.io/badge/npm-not%20published%20yet-cb3837?style=flat&labelColor=30363d" alt="npm: not published yet" /></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D18-3fb950?style=flat&labelColor=30363d" alt="Node.js >= 18" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/dependencies-2-8b5cf6?style=flat&labelColor=30363d" alt="Dependencies: 2" /></a>
 </p>
@@ -34,18 +34,24 @@
 
 Requires **Node.js 18 or newer**.
 
+> **Not on npm yet.** Until the npm release goes live, install straight from GitHub — npm clones the repository and builds it locally through its `prepare` script.
+
 ```bash
 # Run the CLI without installing
-npx sprite-lift --help
+npx github:PIXLORA-IO/sprite-lift --help
 
 # Or install it globally
-npm install -g sprite-lift
+npm install -g github:PIXLORA-IO/sprite-lift
 
 # Use it as a library in your project
-npm install sprite-lift
+npm install github:PIXLORA-IO/sprite-lift
 ```
 
+Once published, the shorter `npx sprite-lift`, `npm install -g sprite-lift`, and `npm install sprite-lift` commands will work as usual.
+
 ## Quick start
+
+> Until the npm release is live, run the examples below with `npx github:PIXLORA-IO/sprite-lift` instead of `npx sprite-lift` (or install it globally from GitHub as shown above).
 
 Extract every sprite from a decorated asset sheet:
 

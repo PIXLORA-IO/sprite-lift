@@ -146,7 +146,15 @@ export function groupComponents(
   components: GroupComponent[],
   options: GroupOptions,
 ): ComponentGroup[] {
+  if (options === null || typeof options !== 'object') {
+    throw new TypeError('options must be an object.');
+  }
   const mode = options.mode;
+  if (mode !== 'satellite' && mode !== 'bbox' && mode !== 'gap' && mode !== 'none') {
+    throw new RangeError(
+      `mode must be "satellite", "bbox", "gap", or "none" (received ${String(mode)}).`,
+    );
+  }
   const byId = new Map<number, GroupComponent>();
   for (const component of components) {
     if (byId.has(component.id)) {
@@ -154,7 +162,6 @@ export function groupComponents(
     }
     byId.set(component.id, component);
   }
-  if (components.length === 0) return [];
 
   if (mode === 'none') {
     return components.map((component) => buildCluster([component.id], byId));
@@ -162,12 +169,14 @@ export function groupComponents(
 
   if (mode === 'bbox' || mode === 'gap') {
     const gap = assertInteger(options.groupGap, 'groupGap', 0);
+    if (components.length === 0) return [];
+    // Single-component clusters never change during the sweep, so build them once.
+    const infos = components.map((component) => buildCluster([component.id], byId));
     const uf = new UnionFind(components.length);
-    for (let i = 0; i < components.length; i += 1) {
-      const a = buildCluster([(components[i] as GroupComponent).id], byId);
-      for (let j = i + 1; j < components.length; j += 1) {
-        const b = buildCluster([(components[j] as GroupComponent).id], byId);
-        const { gx, gy } = bboxGaps(a, b);
+    for (let i = 0; i < infos.length; i += 1) {
+      const a = infos[i] as ClusterInfo;
+      for (let j = i + 1; j < infos.length; j += 1) {
+        const { gx, gy } = bboxGaps(a, infos[j] as ClusterInfo);
         if (mode === 'bbox' ? gx < 0 && gy < 0 : gx <= gap && gy <= gap) {
           uf.union(i, j);
         }
@@ -175,12 +184,6 @@ export function groupComponents(
     }
     const clusters = components.map((component) => [component.id]);
     return collectGroups(clusters, uf, byId);
-  }
-
-  if (mode !== 'satellite') {
-    throw new RangeError(
-      `mode must be "satellite", "bbox", "gap", or "none" (received ${String(mode)}).`,
-    );
   }
 
   const ratio = assertNumber(options.satelliteRatio, 'satelliteRatio', 0, 1);
@@ -192,6 +195,7 @@ export function groupComponents(
   );
   const imageWidth = assertInteger(options.imageWidth, 'imageWidth', 1);
   const imageHeight = assertInteger(options.imageHeight, 'imageHeight', 1);
+  if (components.length === 0) return [];
   const pixelLimit = pixelDistance * pixelDistance + 1e-9;
   const radius = Math.ceil(pixelDistance);
   const offsets: Array<[number, number]> = [];

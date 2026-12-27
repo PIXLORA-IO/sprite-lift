@@ -1,5 +1,11 @@
 import type { ColorValue, RGB, RgbaImage } from '../types';
 
+/**
+ * Pixels with alpha below this threshold are treated as transparent
+ * background by the flat-sheet and scene pipelines.
+ */
+export const TRANSPARENT_ALPHA_THRESHOLD = 128;
+
 export function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

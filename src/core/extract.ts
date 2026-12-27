@@ -6,7 +6,7 @@ import type {
   ExtractedSprite,
   RgbaImage,
 } from '../types';
-import { detectBackground } from './background';
+import { detectBackground, isTransparencyBackedBackground } from './background';
 import { computeHsvPlanes } from './color';
 import { labelComponents } from './components';
 import type { RawComponent } from './filter';
@@ -119,16 +119,20 @@ export function extractSprites(image: RgbaImage, options: ExtractOptions = {}): 
   const drops = filtered.drops;
 
   // ---- 5. enclosed pockets ----
-  const pocketResult = resolved.removePockets
-    ? findPockets(image, labeling.labels, drops, bg2, background.inner, {
-        tolerance: resolved.pocketTolerance,
-        averageTolerance: resolved.pocketAverageTolerance,
-        minArea: resolved.pocketMinArea,
-        minSide: resolved.pocketMinSide,
-        minFill: resolved.pocketMinFill,
-        maxAspect: resolved.pocketMaxAspect,
-      })
-    : { mask: new Uint8Array(n), count: 0, pixels: 0 };
+  // Transparency-backed canvases are skipped: the RGB stored under transparent
+  // pixels is not a real background color, so pocket matching against it could
+  // punch opaque sprite colors.
+  const pocketResult =
+    resolved.removePockets && !isTransparencyBackedBackground(image, background.mask)
+      ? findPockets(image, labeling.labels, drops, bg2, background.inner, {
+          tolerance: resolved.pocketTolerance,
+          averageTolerance: resolved.pocketAverageTolerance,
+          minArea: resolved.pocketMinArea,
+          minSide: resolved.pocketMinSide,
+          minFill: resolved.pocketMinFill,
+          maxAspect: resolved.pocketMaxAspect,
+        })
+      : { mask: new Uint8Array(n), count: 0, pixels: 0 };
   const pocketMask = pocketResult.mask;
 
   const alive = rawComponents.filter(

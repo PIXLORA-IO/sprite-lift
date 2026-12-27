@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { detectBackground } from '../src/index';
-import { BG, INK, OUTER, RED, fillRect, makeImage, setPixel } from './helpers';
+import {
+  TRANSPARENT_ALPHA_THRESHOLD,
+  detectBackground,
+  isTransparencyBackedBackground,
+  isTransparentCanvas,
+} from '../src/index';
+import { BG, BLUE, INK, OUTER, RED, fillRect, makeImage, setPixel } from './helpers';
+import type { RGBA } from './helpers';
+
+const CLEAR: RGBA = [0, 0, 0, 0];
+const TRANSLUCENT: RGBA = [178, 64, 74, 127];
+const OPAQUE_128: RGBA = [178, 64, 74, 128];
 
 function makeMarginedSheet(): ReturnType<typeof makeImage> {
   const image = makeImage(60, 40, BG);
@@ -81,6 +91,115 @@ describe('detectBackground', () => {
     expect(tuned.mask[5 * 40 + 6]).toBe(0);
     const wide = detectBackground(image, { background: '#a9bac2', innerTolerance: 40 });
     expect(wide.mask[5 * 40 + 6]).toBe(1);
+  });
+
+  it('treats mostly transparent canvases as transparency-backed', () => {
+    // Entirely transparent canvas keeps the stored RGB for the color report.
+    const ghost = makeImage(4, 4, [12, 34, 56, 0]);
+    const ghostDetection = detectBackground(ghost);
+    expect(ghostDetection.inner).toEqual({ r: 12, g: 34, b: 56 });
+    expect(ghostDetection.outer).toEqual({ r: 12, g: 34, b: 56 });
+    expect(ghostDetection.explicit).toBe(false);
+    expect(Array.from(ghostDetection.mask)).toEqual(new Array(16).fill(1));
+    expect(isTransparentCanvas(ghost)).toBe(true);
+    expect(isTransparencyBackedBackground(ghost, ghostDetection.mask)).toBe(true);
+
+    // Exactly half transparent: canvas is the background, pixels are untouched.
+    const half = makeImage(10, 10);
+    fillRect(half, 0, 5, 10, 5, BLUE);
+    const halfDetection = detectBackground(half);
+    expect(halfDetection.inner).toEqual({ r: 0, g: 0, b: 0 });
+    expect(halfDetection.outer).toEqual({ r: 0, g: 0, b: 0 });
+    expect(halfDetection.mask[0]).toBe(1);
+    expect(halfDetection.mask[50]).toBe(0);
+    expect(Array.from(halfDetection.mask).reduce((sum, value) => sum + value, 0)).toBe(50);
+    expect(isTransparentCanvas(half)).toBe(true);
+    expect(isTransparencyBackedBackground(half, halfDetection.mask)).toBe(true);
+
+    // Sparse transparency with no dominant opaque color still uses the canvas.
+    const quadrants = makeImage(40, 40);
+    const paints = [
+      [200, 30, 30, 255],
+      [30, 200, 30, 255],
+      [30, 30, 200, 255],
+      [200, 200, 30, 255],
+    ] as const;
+    for (let y = 1; y < 39; y += 1) {
+      for (let x = 1; x < 39; x += 1) {
+        const index = (y < 20 ? 0 : 2) + (x < 20 ? 0 : 1);
+        setPixel(quadrants, x, y, paints[index] as [number, number, number, number]);
+      }
+    }
+    const quadrantDetection = detectBackground(quadrants);
+    expect(quadrantDetection.inner).toEqual({ r: 0, g: 0, b: 0 });
+    expect(quadrantDetection.outer).toEqual({ r: 0, g: 0, b: 0 });
+    expect(quadrantDetection.mask[0]).toBe(1);
+    expect(quadrantDetection.mask[20 * 40 + 20]).toBe(0);
+    expect(Array.from(quadrantDetection.mask).reduce((sum, value) => sum + value, 0)).toBe(156);
+    expect(isTransparentCanvas(quadrants)).toBe(false);
+    expect(isTransparencyBackedBackground(quadrants, quadrantDetection.mask)).toBe(true);
+  });
+
+  it('treats alpha below 128 as transparent everywhere', () => {
+    expect(TRANSPARENT_ALPHA_THRESHOLD).toBe(128);
+
+    // Auto detection: alpha 128 is opaque, alpha 127 is transparent.
+    const canvas = makeImage(6, 6);
+    setPixel(canvas, 0, 0, OPAQUE_128);
+    setPixel(canvas, 1, 0, TRANSLUCENT);
+    const detection = detectBackground(canvas);
+    expect(detection.inner).toEqual({ r: 0, g: 0, b: 0 });
+    expect(detection.mask[0]).toBe(0);
+    expect(detection.mask[1]).toBe(1);
+    expect(detection.mask[35]).toBe(1);
+
+    // Explicit background still masks transparent pixels.
+    const explicit = makeImage(10, 4, BG);
+    setPixel(explicit, 2, 1, TRANSLUCENT);
+    setPixel(explicit, 4, 1, OPAQUE_128);
+    const explicitDetection = detectBackground(explicit, { background: '#a9bac2' });
+    expect(explicitDetection.inner).toEqual({ r: 169, g: 186, b: 194 });
+    expect(explicitDetection.mask[12]).toBe(1);
+    expect(explicitDetection.mask[14]).toBe(0);
+
+    // isTransparentCanvas flips at exactly 50% transparent pixels.
+    const boundary = makeImage(10, 10, BLUE);
+    for (let count = 1; count <= 50; count += 1) {
+      const index = (count - 1) * 4;
+      boundary.data[index] = 0;
+      boundary.data[index + 1] = 0;
+      boundary.data[index + 2] = 0;
+      boundary.data[index + 3] = 0;
+      if (count === 40 || count === 41 || count === 49) {
+        expect(isTransparentCanvas(boundary), `count ${count}`).toBe(false);
+      }
+      if (count === 50) expect(isTransparentCanvas(boundary), 'count 50').toBe(true);
+    }
+  });
+
+  it('detects the inner background of a flat sheet with a transparent margin', () => {
+    const image = makeImage(60, 40, BG);
+    fillRect(image, 0, 0, 60, 2, CLEAR);
+    fillRect(image, 0, 38, 60, 2, CLEAR);
+    fillRect(image, 0, 0, 2, 40, CLEAR);
+    fillRect(image, 58, 0, 2, 40, CLEAR);
+    fillRect(image, 25, 15, 10, 10, RED);
+
+    const detection = detectBackground(image);
+    expect(detection.explicit).toBe(false);
+    expect(detection.inner).toEqual({ r: 169, g: 186, b: 194 });
+    // The border ring is entirely transparent, so outer mirrors the inner color.
+    expect(detection.outer).toEqual({ r: 169, g: 186, b: 194 });
+    expect(detection.mask[0]).toBe(1);
+    expect(detection.mask[3 * 60 + 3]).toBe(1);
+    expect(detection.mask[20 * 60 + 30]).toBe(0);
+    expect(isTransparentCanvas(image)).toBe(false);
+    expect(isTransparencyBackedBackground(image, detection.mask)).toBe(false);
+
+    const opaque = makeMarginedSheet();
+    const opaqueDetection = detectBackground(opaque);
+    expect(isTransparentCanvas(opaque)).toBe(false);
+    expect(isTransparencyBackedBackground(opaque, opaqueDetection.mask)).toBe(false);
   });
 
   it('validates the image and options', () => {

@@ -147,6 +147,9 @@ export function labelComponents(
  * passes. Returns a 0/1 Uint8Array of the same size.
  */
 export function dilateMask(mask: Uint8Array, width: number, height: number): Uint8Array {
+  assertInteger(width, 'width', 1);
+  assertInteger(height, 'height', 1);
+  assertMask(mask, width, height);
   const n = width * height;
   const horizontal = new Uint8Array(n);
   for (let y = 0; y < height; y += 1) {

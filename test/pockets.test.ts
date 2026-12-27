@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findPockets, type PocketOptions } from '../src/index';
+import { findPockets, type PocketOptions, type PocketResult } from '../src/index';
 import type { DropReason, RGB, RgbaImage } from '../src/types';
 import { BG, INK, fillRect, makeImage } from './helpers';
 
@@ -125,7 +125,32 @@ describe('findPockets', () => {
     expect(wide.pixels).toBe(130);
     expect(run(14, 14, { minArea: 200 }).count).toBe(0);
     expect(run(14, 14, { minSide: 15 }).count).toBe(0);
-    expect(run(14, 14, { minFill: 1.01 }).count).toBe(0);
+  });
+
+  it('rejects sparse pockets below minFill', () => {
+    const width = 40;
+    const height = 40;
+    const image = makeImage(width, height, INK);
+    // L-shaped pocket inside a 10x10 box: 36 of 100 pixels -> fill 0.36.
+    fillRect(image, 10, 10, 10, 2, BG);
+    fillRect(image, 10, 12, 2, 8, BG);
+    const labels = new Int32Array(width * height).fill(1);
+    const drops: Array<DropReason | null> = [null, null];
+    const bg2 = new Uint8Array(width * height);
+
+    const strict = findPockets(image, labels, drops, bg2, INNER, {
+      ...DEFAULT_OPTIONS,
+      minFill: 0.4,
+    });
+    expect(strict.count).toBe(0);
+    expect(strict.pixels).toBe(0);
+
+    const relaxed = findPockets(image, labels, drops, bg2, INNER, {
+      ...DEFAULT_OPTIONS,
+      minFill: 0.3,
+    });
+    expect(relaxed.count).toBe(1);
+    expect(relaxed.pixels).toBe(36);
   });
 
   it('rejects pale highlights by mean distance', () => {
@@ -195,5 +220,44 @@ describe('findPockets', () => {
     expect(result.count).toBe(0);
     expect(result.pixels).toBe(0);
     expect(sum(result.mask)).toBe(0);
+  });
+
+  it('validates inputs and option ranges', () => {
+    const fixture = makeRingFixture(14, 14);
+    const run = (
+      overrides: Partial<PocketOptions> = {},
+      labels = fixture.labels,
+      drops: Array<DropReason | null> = fixture.drops,
+    ): PocketResult =>
+      findPockets(
+        fixture.image,
+        labels,
+        drops,
+        fixture.bg2,
+        INNER,
+        { ...DEFAULT_OPTIONS, ...overrides },
+      );
+
+    expect(() => findPockets(null as never, fixture.labels, fixture.drops, fixture.bg2, INNER, DEFAULT_OPTIONS)).toThrow(TypeError);
+    expect(() => findPockets(fixture.image, [0] as never, fixture.drops, fixture.bg2, INNER, DEFAULT_OPTIONS)).toThrow(TypeError);
+    expect(() => run({}, new Int32Array(4))).toThrow(RangeError);
+    expect(() => findPockets(fixture.image, fixture.labels, null as never, fixture.bg2, INNER, DEFAULT_OPTIONS)).toThrow(TypeError);
+    expect(() => findPockets(fixture.image, fixture.labels, fixture.drops, [0] as never, INNER, DEFAULT_OPTIONS)).toThrow(TypeError);
+    expect(() => findPockets(fixture.image, fixture.labels, fixture.drops, new Uint8Array(4), INNER, DEFAULT_OPTIONS)).toThrow(RangeError);
+    expect(() => findPockets(fixture.image, fixture.labels, fixture.drops, fixture.bg2, null as never, DEFAULT_OPTIONS)).toThrow(TypeError);
+    expect(() => findPockets(fixture.image, fixture.labels, fixture.drops, fixture.bg2, INNER, null as never)).toThrow(TypeError);
+    expect(() => run({}, fixture.labels, [null])).toThrow(/drops has length 1/);
+
+    for (const overrides of [
+      { tolerance: -1 },
+      { averageTolerance: Number.NaN },
+      { minArea: 1.5 },
+      { minSide: 0 },
+      { minFill: 1.01 },
+      { maxAspect: -1 },
+    ]) {
+      expect(() => run(overrides), JSON.stringify(overrides)).toThrow(RangeError);
+    }
+    expect(run().count).toBe(1);
   });
 });

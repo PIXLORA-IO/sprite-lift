@@ -1,5 +1,12 @@
 import type { DropReason, RGB, RgbaImage } from '../types';
 import { labelComponents, dilateMask } from './components';
+import {
+  assertInteger,
+  assertMask,
+  assertNumber,
+  assertRgbaImage,
+  normalizeColor,
+} from './utils';
 
 export interface PocketOptions {
   tolerance: number;
@@ -35,9 +42,46 @@ export function findPockets(
   innerCenter: RGB,
   options: PocketOptions,
 ): PocketResult {
+  assertRgbaImage(image);
   const { width, height, data } = image;
   const n = width * height;
-  const limit = options.tolerance * options.tolerance;
+  if (!(labels instanceof Int32Array)) {
+    throw new TypeError('labels must be an Int32Array.');
+  }
+  if (labels.length !== n) {
+    throw new RangeError(
+      `labels has length ${labels.length}, expected ${n} for a ${width}x${height} image.`,
+    );
+  }
+  if (!Array.isArray(drops)) {
+    throw new TypeError('drops must be an array of drop reasons.');
+  }
+  assertMask(bg2, width, height, 'bg2');
+  const center = normalizeColor(innerCenter, 'innerCenter');
+  if (options === null || typeof options !== 'object') {
+    throw new TypeError('options must be an object.');
+  }
+  const tolerance = assertNumber(options.tolerance, 'tolerance', 0);
+  const averageTolerance = assertNumber(
+    options.averageTolerance,
+    'averageTolerance',
+    0,
+  );
+  const minArea = assertInteger(options.minArea, 'minArea', 0);
+  const minSide = assertInteger(options.minSide, 'minSide', 1);
+  const minFill = assertNumber(options.minFill, 'minFill', 0, 1);
+  const maxAspect = assertNumber(options.maxAspect, 'maxAspect', 0);
+  let maxLabel = 0;
+  for (let i = 0; i < n; i += 1) {
+    const label = labels[i] as number;
+    if (label > maxLabel) maxLabel = label;
+  }
+  if (drops.length < maxLabel + 1) {
+    throw new RangeError(
+      `drops has length ${drops.length}, expected at least ${maxLabel + 1} for labels up to ${maxLabel}.`,
+    );
+  }
+  const limit = tolerance * tolerance;
   const touched = dilateMask(bg2, width, height);
 
   const candidates = new Uint8Array(n);
@@ -47,9 +91,9 @@ export function findPockets(
     if (drops[label] !== null && drops[label] !== undefined) continue;
     if (touched[i] !== 0) continue;
     const o = i * 4;
-    const dr = (data[o] as number) - innerCenter.r;
-    const dg = (data[o + 1] as number) - innerCenter.g;
-    const db = (data[o + 2] as number) - innerCenter.b;
+    const dr = (data[o] as number) - center.r;
+    const dg = (data[o + 1] as number) - center.g;
+    const db = (data[o + 2] as number) - center.b;
     if (dr * dr + dg * dg + db * db <= limit) candidates[i] = 1;
   }
 
@@ -64,9 +108,9 @@ export function findPockets(
     const label = labeling.labels[i] as number;
     if (label === 0) continue;
     const o = i * 4;
-    const dr = (data[o] as number) - innerCenter.r;
-    const dg = (data[o + 1] as number) - innerCenter.g;
-    const db = (data[o + 2] as number) - innerCenter.b;
+    const dr = (data[o] as number) - center.r;
+    const dg = (data[o + 1] as number) - center.g;
+    const db = (data[o + 2] as number) - center.b;
     distanceSums[label] = (distanceSums[label] as number) + Math.sqrt(dr * dr + dg * dg + db * db);
   }
 
@@ -77,12 +121,12 @@ export function findPockets(
     const stat = labeling.stats[label];
     if (stat === undefined) continue;
     const area = stat.area;
-    if (area < options.minArea) continue;
-    if (Math.min(stat.width, stat.height) < options.minSide) continue;
-    if (stat.width / Math.max(1, stat.height) > options.maxAspect) continue;
-    if (area / (stat.width * stat.height) < options.minFill) continue;
+    if (area < minArea) continue;
+    if (Math.min(stat.width, stat.height) < minSide) continue;
+    if (stat.width / Math.max(1, stat.height) > maxAspect) continue;
+    if (area / (stat.width * stat.height) < minFill) continue;
     const meanDistance = (distanceSums[label] as number) / area;
-    if (meanDistance > options.averageTolerance) continue;
+    if (meanDistance > averageTolerance) continue;
     keep[label] = 1;
     pocketCount += 1;
     pocketPixels += area;

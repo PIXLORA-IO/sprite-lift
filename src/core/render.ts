@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import {
   assertInteger,
+  assertMask,
   assertRgbaImage,
   createImage,
   normalizeColorValue,
@@ -15,6 +16,11 @@ import {
 const OVERLAY_BACKGROUND: RGB = { r: 255, g: 0, b: 255 };
 const OVERLAY_DROPPED: RGB = { r: 255, g: 220, b: 0 };
 const OVERLAY_POCKET: RGB = { r: 0, g: 200, b: 255 };
+
+/** Default square cell size (in pixels) used by `buildContactSheet`. */
+export const DEFAULT_CONTACT_CELL_SIZE = 200;
+/** Default gutter (in pixels) between contact sheet cells. */
+export const DEFAULT_CONTACT_GAP = 8;
 
 /**
  * Builds the opaque QA overlay: removed background, grid lines, and frame
@@ -28,8 +34,22 @@ export function renderOverlay(
   drops: Array<DropReason | null>,
   pocketMask: Uint8Array | null,
 ): RgbaImage {
+  assertRgbaImage(image);
   const { width, height, data } = image;
   const n = width * height;
+  assertMask(bg2, width, height, 'bg2');
+  if (!(labels instanceof Int32Array)) {
+    throw new TypeError('labels must be an Int32Array.');
+  }
+  if (labels.length !== n) {
+    throw new RangeError(
+      `labels has length ${labels.length}, expected ${n} for a ${width}x${height} image.`,
+    );
+  }
+  if (!Array.isArray(drops)) {
+    throw new TypeError('drops must be an array of drop reasons.');
+  }
+  if (pocketMask !== null) assertMask(pocketMask, width, height, 'pocketMask');
   const out = createImage(width, height);
   const dst = out.data;
   for (let i = 0; i < n; i += 1) {
@@ -70,8 +90,11 @@ export function renderSceneOverlay(
   backgroundMask: Uint8Array,
   keepMask: Uint8Array,
 ): RgbaImage {
+  assertRgbaImage(image);
   const { width, height, data } = image;
   const n = width * height;
+  assertMask(backgroundMask, width, height, 'backgroundMask');
+  assertMask(keepMask, width, height, 'keepMask');
   const out = createImage(width, height);
   const dst = out.data;
   for (let i = 0; i < n; i += 1) {
@@ -222,8 +245,12 @@ export function buildContactSheet(
   sprites: ReadonlyArray<Pick<ExtractedSprite, 'image'>>,
   options: ContactSheetOptions = {},
 ): RgbaImage {
-  const cellSize = assertInteger(options.cellSize ?? 200, 'cellSize', 3);
-  const gap = assertInteger(options.gap ?? 8, 'gap', 0);
+  const cellSize = assertInteger(
+    options.cellSize ?? DEFAULT_CONTACT_CELL_SIZE,
+    'cellSize',
+    3,
+  );
+  const gap = assertInteger(options.gap ?? DEFAULT_CONTACT_GAP, 'gap', 0);
   const background = normalizeColorValue(options.background ?? '#12161d', 'background');
   const cellBackground = normalizeColorValue(
     options.cellBackground ?? '#1c222c',

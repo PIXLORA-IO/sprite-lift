@@ -8,13 +8,16 @@ import {
   INK,
   ORANGE,
   PURPLE,
+  RED,
   countOpaque,
+  fillRect,
   getPixel,
   makeAssetSheet,
   makeImage,
 } from './helpers';
+import type { RGBA } from './helpers';
 
-const CLEAR = [0, 0, 0, 0];
+const CLEAR: RGBA = [0, 0, 0, 0];
 const MAGENTA = [255, 0, 255, 255];
 const AMBER = [255, 220, 0, 255];
 const CYAN = [0, 200, 255, 255];
@@ -390,9 +393,150 @@ describe('extractSprites pipeline', () => {
     expect(getPixel(result.overlay, 30, 20)).toEqual(MAGENTA);
   });
 
+  it('treats a transparent border ring as background on an illustrated sheet', () => {
+    const sheet = makeAssetSheet();
+    fillRect(sheet, 0, 0, 300, 4, CLEAR);
+    fillRect(sheet, 0, 196, 300, 4, CLEAR);
+    fillRect(sheet, 0, 0, 4, 200, CLEAR);
+    fillRect(sheet, 296, 0, 4, 200, CLEAR);
+
+    const result = extractSprites(sheet);
+    expect(result.info.mode).toBe('sheet');
+    expect(result.info.background).toEqual({
+      inner: { r: 169, g: 186, b: 194 },
+      outer: { r: 169, g: 186, b: 194 },
+      explicit: false,
+    });
+    expect(result.info.stats).toEqual(EXPECTED_SHEET_STATS);
+    expect(summary(result).map((sprite) => [sprite.x, sprite.y, sprite.width, sprite.height])).toEqual(
+      [
+        [40, 58, 40, 32],
+        [170, 56, 48, 36],
+        [52, 104, 22, 22],
+        [168, 108, 52, 40],
+      ],
+    );
+    expect(getPixel(result.overlay, 0, 0)).toEqual(MAGENTA);
+    expect(getPixel(result.overlay, 14, 8)).toEqual(MAGENTA);
+    expect(getPixel(result.sprites[2]!.image, 12, 12)).toEqual(CLEAR);
+    expect(countOpaque(result.sprites[0]!.image)).toBe(1280);
+  });
+
+  it('extracts sprites from a transparency-backed sheet without touching opaque pixels', () => {
+    const sheet = makeImage(120, 80);
+    fillRect(sheet, 10, 10, 30, 20, BLUE);
+    fillRect(sheet, 60, 15, 20, 20, RED);
+    fillRect(sheet, 80, 50, 10, 10, INK);
+
+    const result = extractSprites(sheet);
+    expect(result.info.mode).toBe('sheet');
+    expect(result.info.background).toEqual({
+      inner: { r: 0, g: 0, b: 0 },
+      outer: { r: 0, g: 0, b: 0 },
+      explicit: false,
+    });
+    expect(result.info.stats).toEqual({
+      backgroundPixels: 8500,
+      linePixels: 0,
+      rawComponents: 3,
+      keptComponents: 3,
+      droppedComponents: 0,
+      droppedByReason: { textBand: 0, rule: 0, small: 0, frame: 0, edge: 0 },
+      pocketCount: 0,
+      pocketPixels: 0,
+      objectCount: 3,
+      multiPartObjects: 0,
+      verticalLineBands: [],
+      horizontalLineBands: [],
+      textBands: [],
+      backdropPixels: 0,
+    });
+    expect(summary(result)).toEqual([
+      {
+        index: 1,
+        name: 'sprite-001',
+        x: 10,
+        y: 10,
+        width: 30,
+        height: 20,
+        paddedWidth: 34,
+        paddedHeight: 24,
+        area: 600,
+        parts: 1,
+      },
+      {
+        index: 2,
+        name: 'sprite-002',
+        x: 60,
+        y: 15,
+        width: 20,
+        height: 20,
+        paddedWidth: 24,
+        paddedHeight: 24,
+        area: 400,
+        parts: 1,
+      },
+      {
+        index: 3,
+        name: 'sprite-003',
+        x: 80,
+        y: 50,
+        width: 10,
+        height: 10,
+        paddedWidth: 14,
+        paddedHeight: 14,
+        area: 100,
+        parts: 1,
+      },
+    ]);
+    expect(getPixel(result.overlay, 0, 0)).toEqual(MAGENTA);
+    expect(getPixel(result.overlay, 10, 10)).toEqual(BLUE);
+    const first = result.sprites[0]!.image;
+    expect(first.width).toBe(34);
+    expect(first.height).toBe(24);
+    expect(getPixel(first, 0, 0)).toEqual(CLEAR);
+    expect(getPixel(first, 2, 2)).toEqual(BLUE);
+    expect(countOpaque(first)).toBe(600);
+  });
+
+  it('keeps dark details inside a transparency-backed sprite intact', () => {
+    const sheet = makeImage(120, 80);
+    const nearBlack: [number, number, number, number] = [2, 2, 2, 255];
+    fillRect(sheet, 10, 10, 30, 30, RED);
+    fillRect(sheet, 20, 20, 8, 8, nearBlack);
+
+    const result = extractSprites(sheet);
+    expect(result.info.mode).toBe('sheet');
+    const { stats } = result.info;
+    expect(stats.backgroundPixels).toBe(8700);
+    expect(stats.rawComponents).toBe(1);
+    expect(stats.keptComponents).toBe(1);
+    expect(stats.droppedComponents).toBe(0);
+    expect(stats.pocketCount).toBe(0);
+    expect(stats.pocketPixels).toBe(0);
+    expect(stats.objectCount).toBe(1);
+    expect(result.sprites).toHaveLength(1);
+    expect(result.sprites[0]).toMatchObject({
+      x: 10,
+      y: 10,
+      width: 30,
+      height: 30,
+      area: 900,
+      parts: 1,
+    });
+    const cutout = result.sprites[0]!.image;
+    expect(cutout.width).toBe(34);
+    expect(cutout.height).toBe(34);
+    // Source (20, 20) maps to cutout (20 - 10 + 2, 20 - 10 + 2).
+    expect(getPixel(cutout, 12, 12)).toEqual(nearBlack);
+    expect(countOpaque(cutout)).toBe(900);
+    expect(getPixel(result.overlay, 22, 22)).toEqual(nearBlack);
+  });
+
   it('validates the image and extraction options', () => {
     const sheet = makeAssetSheet();
     expect(() => extractSprites(null as never)).toThrow(TypeError);
+    expect(() => extractSprites(sheet, null as never)).toThrow(TypeError);
     expect(() => extractSprites({ width: 2, height: 2, data: new Uint8ClampedArray(3) } as never)).toThrow();
     expect(() => extractSprites(sheet, { padding: -1 })).toThrow(RangeError);
     expect(() => extractSprites(sheet, { minArea: 1.5 })).toThrow(RangeError);

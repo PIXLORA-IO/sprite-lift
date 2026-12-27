@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildContactSheet, renderOverlay, renderSceneOverlay } from '../src/index';
+import {
+  DEFAULT_CONTACT_CELL_SIZE,
+  DEFAULT_CONTACT_GAP,
+  buildContactSheet,
+  renderOverlay,
+  renderSceneOverlay,
+} from '../src/index';
 import type { DropReason } from '../src/types';
 import { getPixel, makeImage, setPixel } from './helpers';
 
@@ -35,6 +41,20 @@ describe('renderOverlay', () => {
       expect(getPixel(overlay, x, 0)[3]).toBe(255);
     }
   });
+
+  it('validates overlay inputs', () => {
+    const image = makeImage(2, 2);
+    const bg2 = new Uint8Array(4);
+    const labels = new Int32Array(4);
+    const drops: Array<DropReason | null> = [null];
+    expect(() => renderOverlay(null as never, bg2, labels, drops, null)).toThrow(TypeError);
+    expect(() => renderOverlay(image, [0, 0, 0, 0] as never, labels, drops, null)).toThrow(TypeError);
+    expect(() => renderOverlay(image, new Uint8Array(3), labels, drops, null)).toThrow(RangeError);
+    expect(() => renderOverlay(image, bg2, [0, 0, 0, 0] as never, drops, null)).toThrow(TypeError);
+    expect(() => renderOverlay(image, bg2, new Int32Array(3), drops, null)).toThrow(RangeError);
+    expect(() => renderOverlay(image, bg2, labels, {} as never, null)).toThrow(TypeError);
+    expect(() => renderOverlay(image, bg2, labels, drops, new Uint8Array(3))).toThrow(RangeError);
+  });
 });
 
 describe('renderSceneOverlay', () => {
@@ -57,6 +77,16 @@ describe('renderSceneOverlay', () => {
     for (let x = 0; x < 4; x += 1) {
       expect(getPixel(overlay, x, 0)[3]).toBe(255);
     }
+  });
+
+  it('validates scene overlay inputs', () => {
+    const image = makeImage(2, 2);
+    const mask = new Uint8Array(4);
+    expect(() => renderSceneOverlay(null as never, mask, mask)).toThrow(TypeError);
+    expect(() => renderSceneOverlay(image, [0, 0, 0, 0] as never, mask)).toThrow(TypeError);
+    expect(() => renderSceneOverlay(image, new Uint8Array(3), mask)).toThrow(RangeError);
+    expect(() => renderSceneOverlay(image, mask, [0, 0, 0, 0] as never)).toThrow(TypeError);
+    expect(() => renderSceneOverlay(image, mask, new Uint8Array(3))).toThrow(RangeError);
   });
 });
 
@@ -123,6 +153,8 @@ describe('buildContactSheet', () => {
   });
 
   it('defaults to 200 px cells with 8 px gaps', () => {
+    expect(DEFAULT_CONTACT_CELL_SIZE).toBe(200);
+    expect(DEFAULT_CONTACT_GAP).toBe(8);
     const one = buildContactSheet([{ image: makeImage(4, 4, [1, 2, 3, 255]) }]);
     expect(one.width).toBe(8 + 200 + 8);
     expect(one.height).toBe(8 + 200 + 8);

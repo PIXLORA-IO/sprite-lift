@@ -10,7 +10,11 @@ export {
 
 export { extractSprites } from './core/extract';
 
-export { detectBackground } from './core/background';
+export {
+  detectBackground,
+  isTransparencyBackedBackground,
+  isTransparentCanvas,
+} from './core/background';
 
 export { detectLines } from './core/lines';
 
@@ -37,7 +41,16 @@ export type { PocketOptions, PocketResult } from './core/pockets';
 export { groupComponents } from './core/group';
 export type { ComponentGroup, GroupComponent, GroupOptions } from './core/group';
 
-export { buildContactSheet, renderOverlay, renderSceneOverlay } from './core/render';
+export { centerY, readingOrder } from './core/order';
+export type { OrderableItem } from './core/order';
+
+export {
+  DEFAULT_CONTACT_CELL_SIZE,
+  DEFAULT_CONTACT_GAP,
+  buildContactSheet,
+  renderOverlay,
+  renderSceneOverlay,
+} from './core/render';
 
 export {
   DEFAULT_EXTRACT_OPTIONS,
@@ -59,6 +72,7 @@ export {
 } from './core/scene';
 
 export {
+  TRANSPARENT_ALPHA_THRESHOLD,
   assertRgbaImage,
   cloneImage,
   createImage,

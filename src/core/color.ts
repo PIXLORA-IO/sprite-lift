@@ -1,4 +1,5 @@
 import type { RGB, RgbaImage } from '../types';
+import { assertRgbaImage } from './utils';
 
 export interface Hsv {
   /** Hue in OpenCV 8-bit scale (0..179). */
@@ -51,6 +52,7 @@ export function rgbToHsv(r: number, g: number, b: number): Hsv {
 
 /** Computes H, S, and V planes for every pixel of an image in one pass. */
 export function computeHsvPlanes(image: RgbaImage): HsvPlanes {
+  assertRgbaImage(image);
   const { width, height, data } = image;
   const n = width * height;
   const h = new Uint8Array(n);

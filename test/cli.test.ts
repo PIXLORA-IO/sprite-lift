@@ -165,15 +165,30 @@ describe('sprite-lift CLI', () => {
       '--no-scene',
       '--inner-tolerance <n>',
       '--outer-tolerance <n>',
+      '--min-background-area <n>',
+      '--line-length <n>',
+      '--line-band-fraction <n>',
+      '--pocket-tolerance <n>',
+      '--pocket-average-tolerance <n>',
+      '--pocket-min-area <n>',
+      '--pocket-min-side <n>',
+      '--pocket-min-fill <n>',
+      '--pocket-max-aspect <n>',
       '--min-area <n>',
       '--group <mode>',
       '--group-gap <n>',
+      '--satellite-ratio <n>',
+      '--satellite-bbox-gap <n>',
+      '--satellite-pixel-distance <n>',
       '--padding <n>',
       '--no-lines',
       '--no-text',
       '--no-pockets',
       '--overlay',
       '--contact-sheet',
+      '--contact-columns <n>',
+      '--contact-cell-size <n>',
+      '--contact-gap <n>',
       '--no-manifest',
       '--json',
       'Examples:',
@@ -432,6 +447,173 @@ describe('sprite-lift CLI', () => {
     expect(ring.height).toBe(22);
     expect(getPixel(ring, 9, 9)).toEqual(CLEAR);
     expect(getPixel(ring, 0, 0)).toEqual(INK);
+  });
+
+  it('exposes background, line, pocket, and satellite tuning flags', async () => {
+    writeSheet(dir);
+    const result = await run(
+      [
+        'sheet.png',
+        '-o',
+        'out',
+        '--pocket-min-area',
+        '200',
+        '--satellite-ratio',
+        '0',
+        '--satellite-bbox-gap',
+        '4',
+        '--satellite-pixel-distance',
+        '2.5',
+        '--min-background-area',
+        '500',
+        '--line-length',
+        '31',
+        '--line-band-fraction',
+        '0.25',
+        '--pocket-tolerance',
+        '18',
+        '--pocket-average-tolerance',
+        '12',
+        '--pocket-min-side',
+        '6',
+        '--pocket-min-fill',
+        '0.5',
+        '--pocket-max-aspect',
+        '3',
+        '--group-gap',
+        '2',
+        '--padding',
+        '1',
+      ],
+      dir,
+    );
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain(
+      'sheet.png -> out: 5 sprites (300x200, background #a9bac2, 9 raw / 5 kept components, 0 pockets removed)',
+    );
+
+    const outDir = path.join(dir, 'out');
+    const manifest = readManifest(outDir);
+    expect(manifest.settings).toEqual({
+      ...EXPECTED_SETTINGS,
+      minBackgroundArea: 500,
+      lineLength: 31,
+      lineBandFraction: 0.25,
+      pocketTolerance: 18,
+      pocketAverageTolerance: 12,
+      pocketMinArea: 200,
+      pocketMinSide: 6,
+      pocketMinFill: 0.5,
+      pocketMaxAspect: 3,
+      groupGap: 2,
+      satelliteRatio: 0,
+      satelliteBboxGap: 4,
+      satellitePixelDistance: 2.5,
+      padding: 1,
+    });
+    expect(manifest.stats.pocketCount).toBe(0);
+    expect(manifest.stats.pocketPixels).toBe(0);
+    expect(manifest.stats.objectCount).toBe(5);
+    expect(manifest.count).toBe(5);
+    // With a satellite ratio of 0 the orange fragment stays its own sprite,
+    // and the above-threshold pocket keeps the ring solid.
+    expect(manifest.sprites).toEqual([
+      {
+        name: 'sprite-001',
+        file: 'sprite-001.png',
+        x: 40,
+        y: 58,
+        width: 40,
+        height: 32,
+        paddedWidth: 42,
+        paddedHeight: 34,
+        area: 1280,
+        parts: 1,
+      },
+      {
+        name: 'sprite-002',
+        file: 'sprite-002.png',
+        x: 170,
+        y: 56,
+        width: 48,
+        height: 36,
+        paddedWidth: 50,
+        paddedHeight: 38,
+        area: 1728,
+        parts: 1,
+      },
+      {
+        name: 'sprite-003',
+        file: 'sprite-003.png',
+        x: 52,
+        y: 104,
+        width: 22,
+        height: 22,
+        paddedWidth: 24,
+        paddedHeight: 24,
+        area: 484,
+        parts: 1,
+      },
+      {
+        name: 'sprite-004',
+        file: 'sprite-004.png',
+        x: 210,
+        y: 110,
+        width: 10,
+        height: 10,
+        paddedWidth: 12,
+        paddedHeight: 12,
+        area: 100,
+        parts: 1,
+      },
+      {
+        name: 'sprite-005',
+        file: 'sprite-005.png',
+        x: 168,
+        y: 108,
+        width: 40,
+        height: 40,
+        paddedWidth: 42,
+        paddedHeight: 42,
+        area: 1600,
+        parts: 1,
+      },
+    ]);
+    const ring = readPngFile(path.join(outDir, 'sprite-003.png'));
+    expect(getPixel(ring, 9, 9)).toEqual(BG);
+  });
+
+  it('customizes contact sheet columns, cell size, and gap', async () => {
+    writeSheet(dir);
+    const result = await run(
+      [
+        'sheet.png',
+        '-o',
+        'out',
+        '--contact-sheet',
+        '--contact-columns',
+        '1',
+        '--contact-cell-size',
+        '64',
+        '--contact-gap',
+        '4',
+      ],
+      dir,
+    );
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe('');
+
+    const contact = readPngFile(path.join(dir, 'out', 'contact-sheet.png'));
+    // 4 sprites in a single column: 4 + 1 * (64 + 4) wide, 4 + 4 * (64 + 4) tall.
+    expect(contact.width).toBe(72);
+    expect(contact.height).toBe(276);
+    expect(getPixel(contact, 0, 0)).toEqual(GUTTER);
+    expect(getPixel(contact, 4, 4)).toEqual(CELL);
+    // sprite-001 (44x36) is centered natively in cell 0: dest = (4 + 10, 4 + 14).
+    expect(getPixel(contact, 16, 20)).toEqual(BLUE);
+    expect(getPixel(contact, 4, 72)).toEqual(CELL);
+    expect(getPixel(contact, 10, 69)).toEqual(GUTTER);
   });
 
   it('accepts an explicit --background color', async () => {
@@ -715,6 +897,46 @@ describe('sprite-lift CLI', () => {
       [
         ['sheet.png', '--padding', '1.5'],
         'Invalid --padding "1.5": expected an integer >= 0.',
+      ],
+      [
+        ['sheet.png', '--min-background-area', '-1'],
+        'Invalid --min-background-area "-1": expected an integer >= 0.',
+      ],
+      [
+        ['sheet.png', '--line-length', '0'],
+        'Invalid --line-length "0": expected an integer >= 1.',
+      ],
+      [
+        ['sheet.png', '--line-band-fraction', '2'],
+        'Invalid --line-band-fraction "2": expected a number between 0 and 1.',
+      ],
+      [
+        ['sheet.png', '--pocket-min-side', '0'],
+        'Invalid --pocket-min-side "0": expected an integer >= 1.',
+      ],
+      [
+        ['sheet.png', '--pocket-min-fill', '1.5'],
+        'Invalid --pocket-min-fill "1.5": expected a number between 0 and 1.',
+      ],
+      [
+        ['sheet.png', '--pocket-average-tolerance', 'abc'],
+        'Invalid --pocket-average-tolerance "abc": expected a number >= 0.',
+      ],
+      [
+        ['sheet.png', '--satellite-ratio', '-0.1'],
+        'Invalid --satellite-ratio "-0.1": expected a number between 0 and 1.',
+      ],
+      [
+        ['sheet.png', '--contact-cell-size', '2'],
+        'Invalid --contact-cell-size "2": expected an integer >= 3.',
+      ],
+      [
+        ['sheet.png', '--contact-columns', '0'],
+        'Invalid --contact-columns "0": expected an integer >= 1.',
+      ],
+      [
+        ['sheet.png', '--contact-gap', '-1'],
+        'Invalid --contact-gap "-1": expected an integer >= 0.',
       ],
     ];
 

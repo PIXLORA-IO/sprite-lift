@@ -44,4 +44,14 @@ describe('color helpers', () => {
     expect(squaredDistanceToColor(data, 0, { r: 12, g: 18, b: 34 })).toBe(24);
     expect(squaredDistanceToColor(data, 0, { r: 10, g: 20, b: 30 })).toBe(0);
   });
+
+  it('validates the image input', () => {
+    expect(() => computeHsvPlanes(null as never)).toThrow(TypeError);
+    expect(() =>
+      computeHsvPlanes({ width: 2, height: 1, data: new Uint8ClampedArray(4) }),
+    ).toThrow(RangeError);
+    expect(() =>
+      computeHsvPlanes({ width: 1, height: 1, data: [1, 2, 3, 255] as never }),
+    ).toThrow(TypeError);
+  });
 });

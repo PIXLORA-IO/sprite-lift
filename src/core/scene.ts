@@ -9,9 +9,17 @@ import type {
 } from '../types';
 import { squaredDistanceToColor } from './color';
 import { labelComponents } from './components';
+import { resolveExtractOptions } from './options';
 import { readingOrder } from './order';
 import { renderSceneOverlay } from './render';
-import { createImage } from './utils';
+import {
+  TRANSPARENT_ALPHA_THRESHOLD,
+  assertInteger,
+  assertMask,
+  assertNumber,
+  assertRgbaImage,
+  createImage,
+} from './utils';
 
 /**
  * Scene mode turns a full game-scene screenshot (sky gradient, horizon,
@@ -79,14 +87,23 @@ function squaredPixelDistance(data: Uint8ClampedArray, first: number, second: nu
  * background when its RGB distance to the adjacent background pixel is at
  * most `tolerance`, so gradual gradients are followed while hard edges stop
  * the flood. `seedMask` optionally restricts which border pixels may seed.
+ *
+ * Transparent pixels (alpha below 128) are always background: a transparent
+ * border pixel always seeds, a transparent neighbor always joins, and the
+ * flood never crosses from a transparent pixel into an opaque one by color.
+ * Enclosed transparent areas are marked background after the flood.
  */
 export function floodBackground(
   image: RgbaImage,
   tolerance: number,
   seedMask: Uint8Array | null = null,
 ): Uint8Array {
+  assertRgbaImage(image);
   const { width, height, data } = image;
   const n = width * height;
+  const stepTolerance = assertNumber(tolerance, 'tolerance', 0);
+  if (seedMask !== null) assertMask(seedMask, width, height, 'seedMask');
+
   const background = new Uint8Array(n);
   const queue = new Int32Array(n);
   let head = 0;
@@ -98,7 +115,10 @@ export function floodBackground(
     queue[tail] = index;
     tail += 1;
   };
-  const seedAllowed = (index: number): boolean => seedMask === null || seedMask[index] !== 0;
+  const isTransparent = (index: number): boolean =>
+    (data[index * 4 + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD;
+  const seedAllowed = (index: number): boolean =>
+    seedMask === null || seedMask[index] !== 0 || isTransparent(index);
 
   for (let x = 0; x < width; x += 1) {
     const top = x;
@@ -117,32 +137,30 @@ export function floodBackground(
     return floodBackground(image, tolerance, null);
   }
 
-  const limit = tolerance * tolerance;
+  const limit = stepTolerance * stepTolerance;
+  const tryJoin = (neighbor: number, index: number, currentTransparent: boolean): void => {
+    if (background[neighbor] !== 0) return;
+    if (isTransparent(neighbor)) {
+      push(neighbor);
+      return;
+    }
+    if (!currentTransparent && squaredPixelDistance(data, neighbor, index) <= limit) {
+      push(neighbor);
+    }
+  };
   while (head < tail) {
     const index = queue[head] as number;
     head += 1;
     const x = index % width;
     const y = (index - x) / width;
-    if (x > 0 && background[index - 1] === 0 && squaredPixelDistance(data, index - 1, index) <= limit) {
-      push(index - 1);
-    }
-    if (
-      x + 1 < width &&
-      background[index + 1] === 0 &&
-      squaredPixelDistance(data, index + 1, index) <= limit
-    ) {
-      push(index + 1);
-    }
-    if (y > 0 && background[index - width] === 0 && squaredPixelDistance(data, index - width, index) <= limit) {
-      push(index - width);
-    }
-    if (
-      y + 1 < height &&
-      background[index + width] === 0 &&
-      squaredPixelDistance(data, index + width, index) <= limit
-    ) {
-      push(index + width);
-    }
+    const currentTransparent = isTransparent(index);
+    if (x > 0) tryJoin(index - 1, index, currentTransparent);
+    if (x + 1 < width) tryJoin(index + 1, index, currentTransparent);
+    if (y > 0) tryJoin(index - width, index, currentTransparent);
+    if (y + 1 < height) tryJoin(index + width, index, currentTransparent);
+  }
+  for (let i = 0; i < n; i += 1) {
+    if (background[i] === 0 && isTransparent(i)) background[i] = 1;
   }
   return background;
 }
@@ -172,6 +190,24 @@ function computeGray(image: RgbaImage): Float32Array {
   return gray;
 }
 
+function assertFloatPlane(
+  input: Float32Array,
+  width: number,
+  height: number,
+  label: string,
+): void {
+  assertInteger(width, 'width', 1);
+  assertInteger(height, 'height', 1);
+  if (!(input instanceof Float32Array)) {
+    throw new TypeError(`${label} must be a Float32Array.`);
+  }
+  if (input.length !== width * height) {
+    throw new RangeError(
+      `${label} has length ${input.length}, expected ${width * height} for a ${width}x${height} plane.`,
+    );
+  }
+}
+
 /** Separable Gaussian blur with normalized taps and reflect-101 borders. */
 export function gaussianBlur(
   input: Float32Array,
@@ -180,12 +216,18 @@ export function gaussianBlur(
   sigma: number,
   radius: number,
 ): Float32Array {
-  const size = radius * 2 + 1;
+  assertFloatPlane(input, width, height, 'input');
+  const kernelSigma = assertNumber(sigma, 'sigma', 0);
+  if (kernelSigma === 0) {
+    throw new RangeError('sigma must be greater than 0.');
+  }
+  const kernelRadius = assertInteger(radius, 'radius', 0);
+  const size = kernelRadius * 2 + 1;
   const kernel = new Float32Array(size);
   let weightSum = 0;
-  for (let k = -radius; k <= radius; k += 1) {
-    const weight = Math.exp(-(k * k) / (2 * sigma * sigma));
-    kernel[k + radius] = weight;
+  for (let k = -kernelRadius; k <= kernelRadius; k += 1) {
+    const weight = Math.exp(-(k * k) / (2 * kernelSigma * kernelSigma));
+    kernel[k + kernelRadius] = weight;
     weightSum += weight;
   }
   for (let i = 0; i < size; i += 1) kernel[i] = (kernel[i] as number) / weightSum;
@@ -196,8 +238,10 @@ export function gaussianBlur(
     const row = y * width;
     for (let x = 0; x < width; x += 1) {
       let acc = 0;
-      for (let k = -radius; k <= radius; k += 1) {
-        acc += (input[row + reflect101(x + k, width)] as number) * (kernel[k + radius] as number);
+      for (let k = -kernelRadius; k <= kernelRadius; k += 1) {
+        acc +=
+          (input[row + reflect101(x + k, width)] as number) *
+          (kernel[k + kernelRadius] as number);
       }
       horizontal[row + x] = acc;
     }
@@ -206,10 +250,10 @@ export function gaussianBlur(
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       let acc = 0;
-      for (let k = -radius; k <= radius; k += 1) {
+      for (let k = -kernelRadius; k <= kernelRadius; k += 1) {
         acc +=
           (horizontal[reflect101(y + k, height) * width + x] as number) *
-          (kernel[k + radius] as number);
+          (kernel[k + kernelRadius] as number);
       }
       out[y * width + x] = acc;
     }
@@ -298,6 +342,7 @@ function ellipsePass(
 
 /** 7x7 ellipse grayscale closing: dilation followed by erosion. */
 export function closeEllipse7x7(input: Float32Array, width: number, height: number): Float32Array {
+  assertFloatPlane(input, width, height, 'input');
   const dilated = new Float32Array(input.length);
   ellipsePass(input, dilated, width, height, true);
   const closed = new Float32Array(input.length);
@@ -315,7 +360,12 @@ export function boxBlurMask(
   height: number,
   window: number,
 ): Float32Array {
-  const radius = (window - 1) / 2;
+  assertFloatPlane(mask, width, height, 'mask');
+  const windowSize = assertInteger(window, 'window', 1);
+  if (windowSize % 2 === 0) {
+    throw new RangeError(`window must be an odd integer (received ${String(window)}).`);
+  }
+  const radius = (windowSize - 1) / 2;
   const paddedWidth = width + radius * 2;
   const paddedHeight = height + radius * 2;
   const stride = paddedWidth + 1;
@@ -330,15 +380,15 @@ export function boxBlurMask(
       integral[currentRow + px + 1] = (integral[previousRow + px + 1] as number) + rowSum;
     }
   }
-  const area = window * window;
+  const area = windowSize * windowSize;
   const out = new Float32Array(width * height);
   for (let y = 0; y < height; y += 1) {
     const top = y * stride;
-    const bottom = (y + window) * stride;
+    const bottom = (y + windowSize) * stride;
     for (let x = 0; x < width; x += 1) {
       const sum =
-        (integral[bottom + x + window] as number) -
-        (integral[top + x + window] as number) -
+        (integral[bottom + x + windowSize] as number) -
+        (integral[top + x + windowSize] as number) -
         (integral[bottom + x] as number) +
         (integral[top + x] as number);
       out[y * width + x] = sum / area;
@@ -403,15 +453,19 @@ export function closeMaskSquare(
   height: number,
   radius: number,
 ): Uint8Array {
+  assertInteger(width, 'width', 1);
+  assertInteger(height, 'height', 1);
+  assertMask(mask, width, height);
+  const filterRadius = assertInteger(radius, 'radius', 0);
   const n = width * height;
   const temp = new Uint8Array(n);
   const dilated = new Uint8Array(n);
-  horizontalFilter(mask, temp, width, height, radius, true);
-  verticalFilter(temp, dilated, width, height, radius, true);
+  horizontalFilter(mask, temp, width, height, filterRadius, true);
+  verticalFilter(temp, dilated, width, height, filterRadius, true);
   const erodedHorizontal = new Uint8Array(n);
-  horizontalFilter(dilated, erodedHorizontal, width, height, radius, false);
+  horizontalFilter(dilated, erodedHorizontal, width, height, filterRadius, false);
   const out = new Uint8Array(n);
-  verticalFilter(erodedHorizontal, out, width, height, radius, false);
+  verticalFilter(erodedHorizontal, out, width, height, filterRadius, false);
   return out;
 }
 
@@ -420,6 +474,9 @@ export function closeMaskSquare(
  * flood from the image border through unset pixels).
  */
 export function fillHoles(mask: Uint8Array, width: number, height: number): Uint8Array {
+  assertInteger(width, 'width', 1);
+  assertInteger(height, 'height', 1);
+  assertMask(mask, width, height);
   const n = width * height;
   const exterior = new Uint8Array(n);
   const queue = new Int32Array(n);
@@ -488,6 +545,9 @@ function maskedMedianColor(image: RgbaImage, mask: Uint8Array, wanted: boolean):
   for (let i = 0; i < n; i += 1) {
     if ((mask[i] !== 0) !== wanted) continue;
     const o = i * 4;
+    // Transparent pixels carry no meaningful color; skip them so the median
+    // reflects the visible background.
+    if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) continue;
     histR[data[o] as number] = (histR[data[o] as number] as number) + 1;
     histG[data[o + 1] as number] = (histG[data[o + 1] as number] as number) + 1;
     histB[data[o + 2] as number] = (histB[data[o + 2] as number] as number) + 1;
@@ -508,6 +568,7 @@ function borderMedianColor(image: RgbaImage): RGB {
   let count = 0;
   const add = (x: number, y: number): void => {
     const o = (y * width + x) * 4;
+    if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) return;
     histR[data[o] as number] = (histR[data[o] as number] as number) + 1;
     histG[data[o + 1] as number] = (histG[data[o + 1] as number] as number) + 1;
     histB[data[o + 2] as number] = (histB[data[o + 2] as number] as number) + 1;
@@ -561,25 +622,33 @@ function explicitBorderSeeds(image: RgbaImage, color: RGB, tolerance: number): U
  * arbitrary-mask cutouts. The input image is never mutated.
  */
 export function extractScene(image: RgbaImage, resolved: ResolvedExtractOptions): ExtractResult {
+  assertRgbaImage(image);
+  if (resolved === null || typeof resolved !== 'object') {
+    throw new TypeError('options must be an object.');
+  }
+  const options = resolveExtractOptions({
+    ...resolved,
+    background: resolved.background === null ? undefined : resolved.background,
+  });
   const { width, height, data } = image;
   const n = width * height;
 
   // ---- 1. smooth background flood from the border ----
   const explicitSeeds =
-    resolved.background === null
+    options.background === null
       ? null
-      : explicitBorderSeeds(image, resolved.background, resolved.innerTolerance);
+      : explicitBorderSeeds(image, options.background, options.innerTolerance);
   const backgroundMask = floodBackground(image, FLOOD_TOLERANCE, explicitSeeds);
   let backgroundPixels = 0;
   for (let i = 0; i < n; i += 1) {
     if (backgroundMask[i] !== 0) backgroundPixels += 1;
   }
   const innerBackground: RGB =
-    resolved.background === null
+    options.background === null
       ? maskedMedianColor(image, backgroundMask, true)
-      : { ...resolved.background };
+      : { ...options.background };
   const outerBackground: RGB =
-    resolved.background === null ? borderMedianColor(image) : { ...resolved.background };
+    options.background === null ? borderMedianColor(image) : { ...options.background };
 
   // ---- 2. foreground components: giant scene backdrop vs whole islands ----
   const foreground = new Uint8Array(n);
@@ -689,7 +758,7 @@ export function extractScene(image: RgbaImage, resolved: ResolvedExtractOptions)
     finalLabeling.stats.slice(1).map((stat) => ({ ...stat })),
   );
   const digits = Math.max(3, String(objects.length).length);
-  const padding = resolved.padding;
+  const padding = options.padding;
   const sprites: ExtractedSprite[] = [];
   for (let index = 0; index < objects.length; index += 1) {
     const object = objects[index] as (typeof objects)[number];
@@ -714,7 +783,7 @@ export function extractScene(image: RgbaImage, resolved: ResolvedExtractOptions)
     const order = index + 1;
     sprites.push({
       index: order,
-      name: `${resolved.namePrefix}-${String(order).padStart(digits, '0')}`,
+      name: `${options.namePrefix}-${String(order).padStart(digits, '0')}`,
       x: object.x,
       y: object.y,
       width: object.width,
@@ -742,10 +811,10 @@ export function extractScene(image: RgbaImage, resolved: ResolvedExtractOptions)
     background: {
       inner: innerBackground,
       outer: outerBackground,
-      explicit: resolved.background !== null,
+      explicit: options.background !== null,
     },
     mode: 'scene',
-    options: resolved,
+    options,
     stats: {
       backgroundPixels,
       linePixels: 0,

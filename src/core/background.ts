@@ -5,7 +5,13 @@ import type {
   RgbaImage,
 } from '../types';
 import { labelComponents } from './components';
-import { assertInteger, assertNumber, assertRgbaImage, normalizeColorValue } from './utils';
+import {
+  TRANSPARENT_ALPHA_THRESHOLD,
+  assertInteger,
+  assertNumber,
+  assertRgbaImage,
+  normalizeColorValue,
+} from './utils';
 
 function medianFromHistogram(hist: Int32Array, count: number): number {
   const lowerRank = (count - 1) >> 1;
@@ -63,14 +69,83 @@ function medianColor(
   };
 }
 
+/** Transparency share at or above which the canvas itself is the background. */
+const TRANSPARENT_BACKGROUND_SHARE = 0.5;
+
+/**
+ * Minimum share of opaque inner pixels a single quantized color must cover
+ * before a partially transparent image still uses opaque color detection.
+ */
+const FLAT_BACKGROUND_SHARE = 0.5;
+
+function countTransparentPixels(data: Uint8ClampedArray, n: number): number {
+  let count = 0;
+  for (let i = 0; i < n; i += 1) {
+    if ((data[i * 4 + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) count += 1;
+  }
+  return count;
+}
+
+function transparentMedianColor(data: Uint8ClampedArray, n: number): RGB {
+  const result = medianColor(
+    data,
+    n,
+    (o) => (data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD,
+  );
+  return result.count > 0 ? result.center : { r: 0, g: 0, b: 0 };
+}
+
+/**
+ * Returns true when at least half of the frame is transparent, meaning the
+ * canvas itself is the background (a transparency-backed sprite sheet).
+ */
+export function isTransparentCanvas(image: RgbaImage): boolean {
+  const n = image.width * image.height;
+  return countTransparentPixels(image.data, n) / n >= TRANSPARENT_BACKGROUND_SHARE;
+}
+
+/**
+ * Returns true when a background mask from {@link detectBackground} covers
+ * only transparent pixels, which marks a transparency-backed canvas rather
+ * than a flat sheet with an opaque background color.
+ */
+export function isTransparencyBackedBackground(image: RgbaImage, mask: Uint8Array): boolean {
+  const { data } = image;
+  const n = image.width * image.height;
+  let hasTransparent = false;
+  for (let i = 0; i < n; i += 1) {
+    const transparent = (data[i * 4 + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD;
+    if (transparent) hasTransparent = true;
+    if (!transparent && mask[i] !== 0) return false;
+  }
+  return hasTransparent;
+}
+
+function transparentCanvasDetection(
+  data: Uint8ClampedArray,
+  n: number,
+): BackgroundDetection {
+  const mask = new Uint8Array(n);
+  for (let i = 0; i < n; i += 1) {
+    if ((data[i * 4 + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) mask[i] = 1;
+  }
+  const color = transparentMedianColor(data, n);
+  return { inner: color, outer: { ...color }, explicit: false, mask };
+}
+
 /**
  * Detects the flat sheet background.
  *
- * The inner background is the dominant quantized color in the central 92% of
- * the image, refined to the median color of all pixels within `innerTolerance`
- * (default 26). The outer margin is the dominant border-ring color, and any
- * border-connected component within `outerTolerance` (default 28) is also
- * treated as background. Pass `background` to skip auto-detection entirely.
+ * Transparent pixels (alpha below 128) are always background. A canvas that
+ * is at least half transparent, or that is partially transparent without a
+ * dominant opaque color, is treated as transparency-backed: only transparent
+ * pixels are masked. Otherwise the inner background is the dominant
+ * quantized color among opaque pixels in the central 92% of the image,
+ * refined to the median color of all opaque pixels within `innerTolerance`
+ * (default 26). The outer margin is the dominant opaque border-ring color,
+ * and any border-connected component within `outerTolerance` (default 28) is
+ * also treated as background. Pass `background` to skip auto-detection
+ * entirely; transparent pixels remain background in that mode too.
  */
 export function detectBackground(
   image: RgbaImage,
@@ -102,6 +177,10 @@ export function detectBackground(
     const limit = innerTolerance * innerTolerance;
     for (let i = 0; i < n; i += 1) {
       const o = i * 4;
+      if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) {
+        mask[i] = 1;
+        continue;
+      }
       const dr = (data[o] as number) - color.r;
       const dg = (data[o + 1] as number) - color.g;
       const db = (data[o + 2] as number) - color.b;
@@ -113,6 +192,13 @@ export function detectBackground(
       explicit: true,
       mask,
     };
+  }
+
+  const transparentCount = countTransparentPixels(data, n);
+  if (transparentCount / n >= TRANSPARENT_BACKGROUND_SHARE) {
+    // Transparency-backed canvas: the canvas itself is the background and
+    // only transparent pixels are masked, so opaque sprites stay intact.
+    return transparentCanvasDetection(data, n);
   }
 
   // ---- inner background: dominant flat color in the inner region, then median ----
@@ -129,16 +215,29 @@ export function detectBackground(
     y1 = height;
   }
   const innerCounts = new Int32Array(32768);
-  for (let y = y0; y < y1; y += 1) {
-    const row = y * width;
-    for (let x = x0; x < x1; x += 1) {
-      const o = (row + x) * 4;
-      const key =
-        (((data[o] as number) >> 3) << 10) |
-        (((data[o + 1] as number) >> 3) << 5) |
-        ((data[o + 2] as number) >> 3);
-      innerCounts[key] = (innerCounts[key] as number) + 1;
+  const countInnerBuckets = (bx0: number, bx1: number, by0: number, by1: number): number => {
+    let opaque = 0;
+    for (let y = by0; y < by1; y += 1) {
+      const row = y * width;
+      for (let x = bx0; x < bx1; x += 1) {
+        const o = (row + x) * 4;
+        if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) continue;
+        const key =
+          (((data[o] as number) >> 3) << 10) |
+          (((data[o + 1] as number) >> 3) << 5) |
+          ((data[o + 2] as number) >> 3);
+        innerCounts[key] = (innerCounts[key] as number) + 1;
+        opaque += 1;
+      }
     }
+    return opaque;
+  };
+  let opaqueInner = countInnerBuckets(x0, x1, y0, y1);
+  if (opaqueInner === 0) {
+    // No opaque pixels inside the inner window: fall back to the whole image
+    // so the seeded median below always sees real pixels.
+    innerCounts.fill(0);
+    opaqueInner = countInnerBuckets(0, width, 0, height);
   }
   let topKey = 0;
   let topCount = -1;
@@ -149,6 +248,15 @@ export function detectBackground(
       topKey = key;
     }
   }
+  if (
+    transparentCount > 0 &&
+    topCount / Math.max(1, opaqueInner) < FLAT_BACKGROUND_SHARE
+  ) {
+    // Partially transparent image without a dominant opaque color: treat the
+    // canvas as transparency-backed instead of naming a sprite color as the
+    // background.
+    return transparentCanvasDetection(data, n);
+  }
   const topColor: RGB = {
     r: (((topKey >> 10) & 31) << 3) + 4,
     g: (((topKey >> 5) & 31) << 3) + 4,
@@ -156,6 +264,7 @@ export function detectBackground(
   };
 
   const firstSeed = medianColor(data, n, (o) => {
+    if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) return false;
     return (
       Math.abs((data[o] as number) - topColor.r) <= 14 &&
       Math.abs((data[o + 1] as number) - topColor.g) <= 14 &&
@@ -165,6 +274,7 @@ export function detectBackground(
   let innerCenter = firstSeed.count > 0 ? firstSeed.center : topColor;
 
   const refine = medianColor(data, n, (o) => {
+    if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) return false;
     const dr = (data[o] as number) - innerCenter.r;
     const dg = (data[o + 1] as number) - innerCenter.g;
     const db = (data[o + 2] as number) - innerCenter.b;
@@ -177,6 +287,11 @@ export function detectBackground(
     const limit = innerTolerance * innerTolerance;
     for (let i = 0; i < n; i += 1) {
       const o = i * 4;
+      if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) {
+        // Transparent pixels always belong to the background mask.
+        innerMask[i] = 1;
+        continue;
+      }
       const dr = (data[o] as number) - innerCenter.r;
       const dg = (data[o + 1] as number) - innerCenter.g;
       const db = (data[o + 2] as number) - innerCenter.b;
@@ -201,13 +316,16 @@ export function detectBackground(
 
   // ---- outer margin: dominant border-ring color, border-connected only ----
   const ringCounts = new Int32Array(32768);
+  let ringOpaque = 0;
   const addRingPixel = (pixel: number): void => {
     const o = pixel * 4;
+    if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) return;
     const key =
       (((data[o] as number) >> 3) << 10) |
       (((data[o + 1] as number) >> 3) << 5) |
       ((data[o + 2] as number) >> 3);
     ringCounts[key] = (ringCounts[key] as number) + 1;
+    ringOpaque += 1;
   };
   for (let x = 0; x < width; x += 1) {
     addRingPixel(x);
@@ -217,50 +335,69 @@ export function detectBackground(
     addRingPixel(y * width);
     addRingPixel(y * width + width - 1);
   }
-  let ringKey = 0;
-  let ringBest = -1;
-  for (let key = 0; key < ringCounts.length; key += 1) {
-    const value = ringCounts[key] as number;
-    if (value > ringBest) {
-      ringBest = value;
-      ringKey = key;
+  let outerCenter: RGB;
+  if (ringOpaque === 0) {
+    // Every border pixel is transparent: the inner background doubles as the
+    // outer margin color and no separate outer pass is needed.
+    outerCenter = { ...innerCenter };
+  } else {
+    let ringKey = 0;
+    let ringBest = -1;
+    for (let key = 0; key < ringCounts.length; key += 1) {
+      const value = ringCounts[key] as number;
+      if (value > ringBest) {
+        ringBest = value;
+        ringKey = key;
+      }
     }
-  }
-  const outerCenter: RGB = {
-    r: (((ringKey >> 10) & 31) << 3) + 4,
-    g: (((ringKey >> 5) & 31) << 3) + 4,
-    b: ((ringKey & 31) << 3) + 4,
-  };
+    outerCenter = {
+      r: (((ringKey >> 10) & 31) << 3) + 4,
+      g: (((ringKey >> 5) & 31) << 3) + 4,
+      b: ((ringKey & 31) << 3) + 4,
+    };
 
-  const outerMask = new Uint8Array(n);
-  {
-    const limit = outerTolerance * outerTolerance;
-    for (let i = 0; i < n; i += 1) {
-      const o = i * 4;
-      const dr = (data[o] as number) - outerCenter.r;
-      const dg = (data[o + 1] as number) - outerCenter.g;
-      const db = (data[o + 2] as number) - outerCenter.b;
-      if (dr * dr + dg * dg + db * db <= limit) outerMask[i] = 1;
+    const outerMask = new Uint8Array(n);
+    {
+      const limit = outerTolerance * outerTolerance;
+      for (let i = 0; i < n; i += 1) {
+        const o = i * 4;
+        if ((data[o + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) {
+          // Transparent pixels bridge the outer pass to the opaque margin
+          // that borders them.
+          outerMask[i] = 1;
+          continue;
+        }
+        const dr = (data[o] as number) - outerCenter.r;
+        const dg = (data[o + 1] as number) - outerCenter.g;
+        const db = (data[o + 2] as number) - outerCenter.b;
+        if (dr * dr + dg * dg + db * db <= limit) outerMask[i] = 1;
+      }
+    }
+    {
+      const labeling = labelComponents(outerMask, width, height, { connectivity: 8 });
+      const borderLabels = new Uint8Array(labeling.count + 1);
+      for (let x = 0; x < width; x += 1) {
+        const top = labeling.labels[x] as number;
+        const bottom = labeling.labels[(height - 1) * width + x] as number;
+        if (top !== 0) borderLabels[top] = 1;
+        if (bottom !== 0) borderLabels[bottom] = 1;
+      }
+      for (let y = 0; y < height; y += 1) {
+        const left = labeling.labels[y * width] as number;
+        const right = labeling.labels[y * width + width - 1] as number;
+        if (left !== 0) borderLabels[left] = 1;
+        if (right !== 0) borderLabels[right] = 1;
+      }
+      for (let i = 0; i < n; i += 1) {
+        const label = labeling.labels[i] as number;
+        if (label !== 0 && borderLabels[label] !== 0) bg[i] = 1;
+      }
     }
   }
-  {
-    const labeling = labelComponents(outerMask, width, height, { connectivity: 8 });
-    const borderLabels = new Uint8Array(labeling.count + 1);
-    for (let x = 0; x < width; x += 1) {
-      const top = labeling.labels[x] as number;
-      const bottom = labeling.labels[(height - 1) * width + x] as number;
-      if (top !== 0) borderLabels[top] = 1;
-      if (bottom !== 0) borderLabels[bottom] = 1;
-    }
-    for (let y = 0; y < height; y += 1) {
-      const left = labeling.labels[y * width] as number;
-      const right = labeling.labels[y * width + width - 1] as number;
-      if (left !== 0) borderLabels[left] = 1;
-      if (right !== 0) borderLabels[right] = 1;
-    }
+
+  if (transparentCount > 0) {
     for (let i = 0; i < n; i += 1) {
-      const label = labeling.labels[i] as number;
-      if (label !== 0 && borderLabels[label] !== 0) bg[i] = 1;
+      if ((data[i * 4 + 3] as number) < TRANSPARENT_ALPHA_THRESHOLD) bg[i] = 1;
     }
   }
 

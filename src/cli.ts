@@ -4,6 +4,9 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSy
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
 import {
+  DEFAULT_CONTACT_CELL_SIZE,
+  DEFAULT_CONTACT_GAP,
+  DEFAULT_EXTRACT_OPTIONS,
   GROUP_MODES,
   buildContactSheet,
   extractSprites,
@@ -93,9 +96,21 @@ interface CommandOptions {
   background?: string;
   innerTolerance: string;
   outerTolerance: string;
+  minBackgroundArea: string;
+  lineLength: string;
+  lineBandFraction: string;
   minArea: string;
   group: string;
   groupGap: string;
+  satelliteRatio: string;
+  satelliteBboxGap: string;
+  satellitePixelDistance: string;
+  pocketTolerance: string;
+  pocketAverageTolerance: string;
+  pocketMinArea: string;
+  pocketMinSide: string;
+  pocketMinFill: string;
+  pocketMaxAspect: string;
   padding: string;
   lines: boolean;
   text: boolean;
@@ -103,6 +118,9 @@ interface CommandOptions {
   scene?: boolean;
   overlay: boolean;
   contactSheet: boolean;
+  contactColumns?: string;
+  contactCellSize: string;
+  contactGap: string;
   manifest: boolean;
   json: boolean;
 }
@@ -314,12 +332,18 @@ function parseIntegerOption(
   return value;
 }
 
-function parseNumberOption(raw: string, flag: string, min: number): number {
+function parseNumberOption(
+  raw: string,
+  flag: string,
+  min: number,
+  max = Number.POSITIVE_INFINITY,
+): number {
   const trimmed = raw.trim();
   const validSyntax = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed);
   const value = validSyntax ? Number(trimmed) : Number.NaN;
-  if (!Number.isFinite(value) || value < min) {
-    throw new Error(`Invalid ${flag} "${raw}": expected a number >= ${min}.`);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    const range = Number.isFinite(max) ? `between ${min} and ${max}` : `>= ${min}`;
+    throw new Error(`Invalid ${flag} "${raw}": expected a number ${range}.`);
   }
   return value;
 }
@@ -395,19 +419,70 @@ function runExtract(inputs: string[], opts: CommandOptions, ctx: RunContext): Ex
     opts.background !== undefined ? parseBackgroundOption(opts.background) : undefined;
   const innerTolerance = parseNumberOption(opts.innerTolerance, '--inner-tolerance', 0);
   const outerTolerance = parseNumberOption(opts.outerTolerance, '--outer-tolerance', 0);
+  const minBackgroundArea = parseIntegerOption(
+    opts.minBackgroundArea,
+    '--min-background-area',
+    0,
+  );
+  const lineLength = parseIntegerOption(opts.lineLength, '--line-length', 1);
+  const lineBandFraction = parseNumberOption(
+    opts.lineBandFraction,
+    '--line-band-fraction',
+    0,
+    1,
+  );
   const minArea = parseIntegerOption(opts.minArea, '--min-area', 0);
   const group = parseGroupOption(opts.group);
   const groupGap = parseIntegerOption(opts.groupGap, '--group-gap', 0);
+  const satelliteRatio = parseNumberOption(opts.satelliteRatio, '--satellite-ratio', 0, 1);
+  const satelliteBboxGap = parseIntegerOption(
+    opts.satelliteBboxGap,
+    '--satellite-bbox-gap',
+    0,
+  );
+  const satellitePixelDistance = parseNumberOption(
+    opts.satellitePixelDistance,
+    '--satellite-pixel-distance',
+    0,
+  );
+  const pocketTolerance = parseNumberOption(opts.pocketTolerance, '--pocket-tolerance', 0);
+  const pocketAverageTolerance = parseNumberOption(
+    opts.pocketAverageTolerance,
+    '--pocket-average-tolerance',
+    0,
+  );
+  const pocketMinArea = parseIntegerOption(opts.pocketMinArea, '--pocket-min-area', 0);
+  const pocketMinSide = parseIntegerOption(opts.pocketMinSide, '--pocket-min-side', 1);
+  const pocketMinFill = parseNumberOption(opts.pocketMinFill, '--pocket-min-fill', 0, 1);
+  const pocketMaxAspect = parseNumberOption(opts.pocketMaxAspect, '--pocket-max-aspect', 0);
   const padding = parseIntegerOption(opts.padding, '--padding', 0);
+  const contactColumns =
+    opts.contactColumns !== undefined
+      ? parseIntegerOption(opts.contactColumns, '--contact-columns', 1)
+      : undefined;
+  const contactCellSize = parseIntegerOption(opts.contactCellSize, '--contact-cell-size', 3);
+  const contactGap = parseIntegerOption(opts.contactGap, '--contact-gap', 0);
   const scene: SceneMode =
     opts.scene === true ? 'force' : opts.scene === false ? 'off' : 'auto';
 
   const extractOptions: ExtractOptions = {
     innerTolerance,
     outerTolerance,
+    minBackgroundArea,
+    lineLength,
+    lineBandFraction,
     minArea,
     group,
     groupGap,
+    satelliteRatio,
+    satelliteBboxGap,
+    satellitePixelDistance,
+    pocketTolerance,
+    pocketAverageTolerance,
+    pocketMinArea,
+    pocketMinSide,
+    pocketMinFill,
+    pocketMaxAspect,
     padding,
     removeLines: opts.lines,
     removeText: opts.text,
@@ -512,7 +587,14 @@ function runExtract(inputs: string[], opts: CommandOptions, ctx: RunContext): Ex
     let contactSheetPath: string | null = null;
     if (opts.contactSheet) {
       contactSheetPath = path.join(job.outputDir, 'contact-sheet.png');
-      writePngFile(contactSheetPath, buildContactSheet(result.sprites));
+      writePngFile(
+        contactSheetPath,
+        buildContactSheet(result.sprites, {
+          columns: contactColumns,
+          cellSize: contactCellSize,
+          gap: contactGap,
+        }),
+      );
     }
 
     const { stats } = result.info;
@@ -577,28 +659,113 @@ export async function runCli(argv: string[], io: CliIO = {}): Promise<number> {
   const cwd = io.cwd ?? process.cwd();
   let jsonRequested = argv.includes('--json');
 
+  const defaults = DEFAULT_EXTRACT_OPTIONS;
   const program = new Command();
   program
     .name('sprite-lift')
     .description(
-      'Lift every sprite off an illustrated asset sheet. Automatic background, grid, frame, label, and pocket removal with transparent PNG cutouts, a JSON manifest, and a QA overlay. 100% offline, zero native dependencies.',
+      'Lift every sprite off an illustrated asset sheet and segment full game scenes into object cutouts. Automatic background, grid, frame, label, and pocket removal with transparent PNG cutouts, a JSON manifest, and a QA overlay. 100% offline, zero native dependencies.',
     )
     .version(VERSION, '-V, --version', 'output the version number')
     .argument('<inputs...>', 'PNG file(s), directories, or glob patterns')
     .option('-o, --output <dir>', 'output directory (required for multiple inputs)')
-    .option('--prefix <name>', 'filename prefix for extracted sprites', 'sprite')
+    .option('--prefix <name>', 'filename prefix for extracted sprites', defaults.namePrefix)
     .option(
       '--background <hex>',
       'explicit sheet background color, skipping auto-detection (quote it, e.g. "#a9bac2")',
     )
     .option('--scene', 'force scene mode: segment a full game scene into object cutouts')
     .option('--no-scene', 'disable automatic scene mode and always use the sheet pipeline')
-    .option('--inner-tolerance <n>', 'max RGB distance from the inner background center', '26')
-    .option('--outer-tolerance <n>', 'max RGB distance from the outer margin center', '28')
-    .option('--min-area <n>', 'drop foreground components smaller than N pixels', '80')
-    .option('--group <mode>', 'grouping mode: satellite, bbox, gap, or none', 'satellite')
-    .option('--group-gap <n>', 'max bounding-box gap for --group gap', '0')
-    .option('--padding <n>', 'transparent padding around each cutout in pixels', '2')
+    .option(
+      '--inner-tolerance <n>',
+      'max RGB distance from the inner background center',
+      String(defaults.innerTolerance),
+    )
+    .option(
+      '--outer-tolerance <n>',
+      'max RGB distance from the outer margin center',
+      String(defaults.outerTolerance),
+    )
+    .option(
+      '--min-background-area <n>',
+      'keep the largest background candidate even below N pixels',
+      String(defaults.minBackgroundArea),
+    )
+    .option(
+      '--line-length <n>',
+      'minimum run length in pixels for grid line detection',
+      String(defaults.lineLength),
+    )
+    .option(
+      '--line-band-fraction <n>',
+      'share of rows/columns a line band must cover (0..1)',
+      String(defaults.lineBandFraction),
+    )
+    .option(
+      '--pocket-tolerance <n>',
+      'max RGB distance from the background for pocket pixels',
+      String(defaults.pocketTolerance),
+    )
+    .option(
+      '--pocket-average-tolerance <n>',
+      'max mean RGB distance from the background for a pocket',
+      String(defaults.pocketAverageTolerance),
+    )
+    .option(
+      '--pocket-min-area <n>',
+      'minimum area in pixels of an enclosed pocket to remove',
+      String(defaults.pocketMinArea),
+    )
+    .option(
+      '--pocket-min-side <n>',
+      'minimum width and height in pixels of a pocket to remove',
+      String(defaults.pocketMinSide),
+    )
+    .option(
+      '--pocket-min-fill <n>',
+      'minimum fill ratio of a pocket bounding box (0..1)',
+      String(defaults.pocketMinFill),
+    )
+    .option(
+      '--pocket-max-aspect <n>',
+      'maximum width/height aspect ratio of a pocket',
+      String(defaults.pocketMaxAspect),
+    )
+    .option(
+      '--min-area <n>',
+      'drop foreground components smaller than N pixels',
+      String(defaults.minArea),
+    )
+    .option(
+      '--group <mode>',
+      'grouping mode: satellite, bbox, gap, or none',
+      defaults.group,
+    )
+    .option(
+      '--group-gap <n>',
+      'max bounding-box gap for --group gap',
+      String(defaults.groupGap),
+    )
+    .option(
+      '--satellite-ratio <n>',
+      'max satellite width/height ratio relative to its parent (0..1)',
+      String(defaults.satelliteRatio),
+    )
+    .option(
+      '--satellite-bbox-gap <n>',
+      'max bounding-box gap in pixels between a satellite and its parent',
+      String(defaults.satelliteBboxGap),
+    )
+    .option(
+      '--satellite-pixel-distance <n>',
+      'max nearest-pixel distance between a satellite and its parent',
+      String(defaults.satellitePixelDistance),
+    )
+    .option(
+      '--padding <n>',
+      'transparent padding around each cutout in pixels',
+      String(defaults.padding),
+    )
     .option('--no-lines', 'keep grid lines, separators, and the decorative frame')
     .option('--no-text', 'keep title banners, label pills, text, and thin rules')
     .option('--no-pockets', 'keep enclosed background-colored pockets')
@@ -607,6 +774,17 @@ export async function runCli(argv: string[], io: CliIO = {}): Promise<number> {
       '--contact-sheet',
       'write contact-sheet.png with all cutouts on dark cells',
       false,
+    )
+    .option('--contact-columns <n>', 'number of columns in the contact sheet')
+    .option(
+      '--contact-cell-size <n>',
+      'square cell size of the contact sheet in pixels',
+      String(DEFAULT_CONTACT_CELL_SIZE),
+    )
+    .option(
+      '--contact-gap <n>',
+      'gutter between contact sheet cells in pixels',
+      String(DEFAULT_CONTACT_GAP),
     )
     .option('--no-manifest', 'skip writing manifest.json')
     .option('--json', 'print a machine-readable JSON summary to stdout', false)

@@ -119,4 +119,11 @@ describe('connected components and masks', () => {
       true,
     );
   });
+
+  it('rejects invalid dilation inputs', () => {
+    expect(() => dilateMask(new Uint8Array(4), 0, 2)).toThrow(RangeError);
+    expect(() => dilateMask(new Uint8Array(4), 2, 2.5)).toThrow(RangeError);
+    expect(() => dilateMask([0, 0, 0, 0] as never, 2, 2)).toThrow(TypeError);
+    expect(() => dilateMask(new Uint8Array(3), 2, 2)).toThrow(RangeError);
+  });
 });

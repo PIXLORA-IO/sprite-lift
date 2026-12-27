@@ -60,6 +60,14 @@ describe('groupComponents', () => {
     expect(single?.members).toEqual([3]);
   });
 
+  it('merges transitive overlaps into a single bbox cluster', () => {
+    const components = [rect(1, 0, 0, 10, 4), rect(2, 0, 3, 10, 4), rect(3, 0, 6, 10, 4)];
+    const groups = groupComponents(components, { ...BASE_OPTIONS, mode: 'bbox' });
+    expect(groups).toEqual([
+      { members: [1, 2, 3], x: 0, y: 0, width: 10, height: 10, area: 120 },
+    ]);
+  });
+
   it('merges boxes within the gap threshold in gap mode', () => {
     const components = [
       rect(1, 0, 0, 10, 10),
@@ -150,6 +158,19 @@ describe('groupComponents', () => {
   it('returns an empty list for empty input', () => {
     expect(groupComponents([], BASE_OPTIONS)).toEqual([]);
     expect(groupComponents([], { ...BASE_OPTIONS, mode: 'none' })).toEqual([]);
+  });
+
+  it('validates options even for empty input', () => {
+    expect(() => groupComponents([], null as never)).toThrow(TypeError);
+    expect(() =>
+      groupComponents([], { ...BASE_OPTIONS, mode: 'bogus' as never }),
+    ).toThrow(RangeError);
+    expect(() =>
+      groupComponents([], { ...BASE_OPTIONS, satelliteRatio: 1.5 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      groupComponents([], { ...BASE_OPTIONS, mode: 'gap', groupGap: -1 }),
+    ).toThrow(RangeError);
   });
 
   it('validates component ids, mode, and options', () => {

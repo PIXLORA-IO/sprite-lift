@@ -1,7 +1,7 @@
 {
   "name": "sprite-lift",
-  "version": "1.0.0",
-  "description": "Lift every sprite off an illustrated asset sheet. Automatic background, grid, frame, and label removal with clean transparent PNG cutouts and a JSON manifest. Offline, pure JavaScript, zero native dependencies.",
+  "version": "1.1.0",
+  "description": "Lift every sprite off an illustrated asset sheet or segment a full game scene into object cutouts. Automatic background, grid, frame, label, and pocket removal with clean transparent PNG cutouts, a JSON manifest, and a QA overlay. Offline, pure JavaScript, zero native dependencies.",
   "license": "MIT",
   "author": "PIXLORA (https://pixlora.io.vn)",
   "homepage": "https://github.com/PIXLORA-IO/sprite-lift#readme",
@@ -36,6 +36,7 @@
     "dist",
     "assets",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "publishConfig": {
@@ -59,7 +60,9 @@
     "asset-sheet",
     "sprite-extraction",
     "object-segmentation",
+    "scene-segmentation",
     "background-removal",
+    "transparent-png",
     "sprite",
     "pixel-art",
     "game-assets",

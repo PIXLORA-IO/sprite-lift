@@ -40,8 +40,10 @@ src/
 │   ├── group.ts          Satellite, bbox, gap, and none grouping
 │   ├── lines.ts          Grid, separator, and frame line detection
 │   ├── options.ts        Option defaults, validation, and normalization
+│   ├── order.ts          Reading-order row clustering and sorting
 │   ├── pockets.ts        Enclosed background pocket detection
 │   ├── render.ts         QA overlay and contact-sheet rendering
+│   ├── scene.ts          Scene mode: background flood, saliency, scene extraction
 │   └── utils.ts          Shared validation and color helpers
 └── io/png.ts             PNG reading and writing via pngjs
 test/                     Vitest suites with synthetic PNG fixtures
@@ -79,8 +81,9 @@ By contributing, you agree that your contributions are licensed under the projec
 
 ## Releasing (maintainers)
 
-1. Update the version in both `package.json` and `src/version.ts` (they must stay in sync).
+1. Update the version in `package.json`, `package-lock.json`, `src/version.ts`, and `CHANGELOG.md` (they must stay in sync).
 2. Run `npm run typecheck`, `npm test`, and `npm run build`.
 3. Smoke-test the bundled CLI: `node dist/cli.js --version` and a sample extraction.
-4. Publish with `npm publish` (`prepublishOnly` re-runs typecheck, tests, and build).
-5. Tag the release on GitHub.
+4. Commit the release, then tag it and push the tag: `git tag vX.Y.Z && git push origin main --tags`.
+5. Pushing the tag triggers `.github/workflows/publish.yml`, which verifies that the tag matches `package.json` and publishes via npm OIDC Trusted Publishing (`id-token: write`); if the repository secret `NPM_TOKEN` is configured, the workflow uses that token instead. `prepublishOnly` re-runs typecheck, tests, and build.
+6. For a manual publish from a logged-in checkout, run `npm publish` (`prepublishOnly` re-runs typecheck, tests, and build).

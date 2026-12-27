@@ -748,7 +748,7 @@ export async function runCli(argv: string[], io: CliIO = {}): Promise<number> {
     )
     .option(
       '--satellite-ratio <n>',
-      'max satellite width/height ratio relative to its parent (0..1)',
+      'max satellite area ratio relative to its parent (0..1)',
       String(defaults.satelliteRatio),
     )
     .option(

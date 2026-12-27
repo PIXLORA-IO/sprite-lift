@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat&labelColor=30363d" alt="License: MIT" /></a>
-  <a href="https://www.npmjs.com/package/sprite-lift"><img src="https://img.shields.io/badge/npm-not%20published%20yet-cb3837?style=flat&labelColor=30363d" alt="npm: not published yet" /></a>
+  <a href="https://www.npmjs.com/package/sprite-lift"><img src="https://img.shields.io/npm/v/sprite-lift?style=flat&labelColor=30363d" alt="npm: sprite-lift" /></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D18-3fb950?style=flat&labelColor=30363d" alt="Node.js >= 18" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/dependencies-2-8b5cf6?style=flat&labelColor=30363d" alt="Dependencies: 2" /></a>
 </p>
@@ -34,24 +34,18 @@
 
 Requires **Node.js 18 or newer**.
 
-> **Not on npm yet.** Until the npm release goes live, install straight from GitHub — npm clones the repository and builds it locally through its `prepare` script.
-
 ```bash
 # Run the CLI without installing
-npx github:PIXLORA-IO/sprite-lift --help
+npx sprite-lift --help
 
 # Or install it globally
-npm install -g github:PIXLORA-IO/sprite-lift
+npm install -g sprite-lift
 
 # Use it as a library in your project
-npm install github:PIXLORA-IO/sprite-lift
+npm install sprite-lift
 ```
 
-Once published, the shorter `npx sprite-lift`, `npm install -g sprite-lift`, and `npm install sprite-lift` commands will work as usual.
-
 ## Quick start
-
-> Until the npm release is live, run the examples below with `npx github:PIXLORA-IO/sprite-lift` instead of `npx sprite-lift` (or install it globally from GitHub as shown above).
 
 Extract every sprite from a decorated asset sheet:
 
@@ -116,10 +110,11 @@ The demo sheet stays on the flat-sheet pipeline: its largest foreground componen
 
 - **Scene mode** — detects a full game-scene screenshot automatically (largest foreground component covers at least 30% of the frame), grows the gradient background from the border through smooth colors, keeps detached islands whole, and decomposes dense-detail regions of the main scene into object cutouts. Force with `--scene`, disable with `--no-scene`, or set `scene` in the library.
 - **Automatic background detection** — finds the flat inner sheet color (dominant 5-bit bucket + median refinement) and the outer margin color, or lets you force `--background <hex>`.
+- **Transparent canvas support** — pixels with alpha below 128 are always background. Sheets that are mostly transparent, or transparent with no dominant opaque color, are treated as transparency-backed: cutouts keep every opaque sprite pixel untouched, and pocket removal is skipped so art on a transparent PNG passes through cleanly.
 - **Grid, divider, and frame removal** — finds thin slate lines with morphological openings and band-scoped growth, then removes them before component labeling.
 - **Text, label, and rule filtering** — clusters bright short components into text bands, drops everything inside the expanded band (including label pills), and removes thin bright rules.
 - **Tiny fragment and frame ornament cleanup** — drops components below `--min-area` and small ornaments near the detected frame bands.
-- **Pocket removal** — punches out enclosed background-colored holes (ring centers, gaps, ladder rungs) with a mean-distance guard so deliberate pale highlights survive.
+- **Pocket removal** — punches out enclosed background-colored holes (ring centers, gaps, ladder rungs) with a mean-distance guard so deliberate pale highlights survive; skipped on transparency-backed canvases.
 - **Satellite grouping** — merges small nearby fragments into their parent sprite with iterative pixel-distance passes; also supports `bbox`, `gap`, and `none`.
 - **Reading-order cutouts** — rows are clustered by visual center, then sorted left to right; every sprite is cut to a tight bounding box with transparent padding and binary alpha.
 - **QA overlay** — an opaque, color-coded map of every background, line, dropped, pocket, and kept pixel.
@@ -146,7 +141,7 @@ scene.png ─▶ smooth border flood ─▶ islands ─▶ detail-density salien
 
 **Flat-sheet pipeline** (the default for decorated sheets):
 
-1. **Detect background** — `detectBackground` finds the inner sheet background and outer margin (or applies an explicit `background` color).
+1. **Detect background** — `detectBackground` finds the inner sheet background and outer margin (or applies an explicit `background` color). Transparent pixels (alpha below 128) are always background; transparency-backed canvases mask only transparent pixels.
 2. **Detect lines** — `detectLines` finds grid lines, panel separators, and the decorative frame. They are added to the background mask unless `removeLines` is `false`.
 3. **Label components** — `labelComponents` labels the remaining foreground with 8-connectivity; `computeHsvPlanes` and `computeBrightFractions` measure text-likeness.
 4. **Filter chrome** — `filterComponents` drops text bands, thin rules, tiny fragments, frame ornaments, and image-edge artifacts.
@@ -162,7 +157,8 @@ The input `RgbaImage` is never mutated. Every stage is exported so you can assem
 
 - **Inner background:** counts 5-bit RGB buckets in the central 92% of the sheet (`4%..96%` on each axis), takes the dominant bucket center, computes the median color of pixels within ±14 per channel of it, then refines to the median of all pixels within `innerTolerance` (default `26`) Euclidean RGB distance. Pixels within tolerance form 8-connected components; only components of at least `minBackgroundArea` pixels (default `300`) become background, so small enclosed pockets stay in the foreground for step 5.
 - **Outer margin:** counts border-ring colors, takes the dominant quantized bucket center, and marks border-connected 8-connected components within `outerTolerance` (default `28`).
-- **Explicit background:** passing `background` (hex string or `{ r, g, b }`) skips auto-detection: both inner and outer report the given color, and every pixel within `innerTolerance` becomes background.
+- **Transparent pixels:** any pixel with alpha below `TRANSPARENT_ALPHA_THRESHOLD` (`128`) is background. A canvas that is at least half transparent, or that has transparent pixels without a dominant opaque color (the dominant 5-bit inner bucket covers less than half of the opaque inner pixels), is *transparency-backed*: `isTransparentCanvas` / `isTransparencyBackedBackground` report it, the background mask contains only transparent pixels, the reported inner/outer colors are the median transparent pixel color (`#000000` when none), and pocket removal is skipped so opaque pixels are never altered. A flat sheet with a transparent margin around an opaque background still uses opaque detection; the transparent margin simply joins the background mask.
+- **Explicit background:** passing `background` (hex string or `{ r, g, b }`) skips auto-detection: both inner and outer report the given color, and every pixel within `innerTolerance` becomes background (transparent pixels stay background too).
 
 ### Grid lines and decorative frame
 
@@ -202,7 +198,7 @@ Group members are sorted by descending area (ties by ascending id); groups are s
 
 Scene mode targets full game-scene screenshots, where the background is a smooth gradient and scenery overlaps into one giant foreground component. Results report `info.mode = "scene"` and manifests record `"mode": "scene"`.
 
-1. **Smooth background flood** — `floodBackground` starts from every border pixel (or only border pixels within `innerTolerance` of the explicit `background` color, when one is set) and runs a 4-connected flood. A neighbor joins the background when its RGB distance to the adjacent background pixel is at most `10` (per-step tolerance), so gradual sky and ground gradients are absorbed while hard edges stop the flood. Auto-detected background info is the median color of flooded background pixels (inner) and of the border ring (outer).
+1. **Smooth background flood** — `floodBackground` starts from every border pixel (or only border pixels within `innerTolerance` of the explicit `background` color, when one is set) and runs a 4-connected flood. A neighbor joins the background when its RGB distance to the adjacent background pixel is at most `10` (per-step tolerance), so gradual sky and ground gradients are absorbed while hard edges stop the flood. Transparent pixels (alpha below 128) are always background: a transparent border pixel always seeds, a transparent neighbor always joins, the flood never crosses from transparent to opaque by color, and enclosed transparent areas are marked background after the flood. Auto-detected background info is the median color of flooded background pixels (inner) and of the border ring (outer).
 2. **Islands** — the remaining foreground is labeled with 8-connectivity. The largest component is the scene backdrop. Every other detached component with area `>= max(300, floor(pixels * 0.0005))` is kept whole as an island (HUD clusters, banners, clouds) and becomes a cutout unchanged; smaller fragments are dropped.
 3. **Detail-density saliency** — inside the dominant scene component:
    - convert to grayscale (`0.299 R + 0.587 G + 0.114 B`) and Gaussian-blur (`sigma = 1`, radius `4`, reflect-101 borders);
@@ -221,7 +217,7 @@ Scene mode reports `linePixels: 0`, empty line/text bands, `pocketCount: 0`, and
 - **Cutouts:** each sprite is cropped to its object bounding box plus `padding` (default `2`) transparent pixels on every side. Opaque pixels keep their exact source RGB with alpha `255`; everything else is zeroed `(0, 0, 0, 0)` (binary alpha). Removed pockets are transparent. In scene mode the cutout follows the kept label mask, `parts` is always `1`, and pockets are not punched out.
 - **Names:** `${namePrefix}-${NNN}` (default `sprite-001`), zero-padded to at least 3 digits (more for 1000+ sprites).
 - **Overlay:** magenta `#ff00ff` for background, outer margin, grid lines, and frame; amber `#ffdc00` for dropped chrome (and the unclaimed backdrop in scene mode); cyan `#00c8ff` for removed pockets; kept sprite pixels stay untouched; alpha is always `255`.
-- **Contact sheet:** cells are 200 px with 8 px gutters, gutter `#12161d`, cells `#1c222c`, default columns `ceil(sqrt(count))`. Sprites render at native size when they fit inside `cellSize - 2 * max(4, floor(cellSize * 0.06))` (176 px at defaults), otherwise they are downscaled with an alpha-aware area box filter.
+- **Contact sheet:** cells are 200 px (`DEFAULT_CONTACT_CELL_SIZE`) with 8 px gutters (`DEFAULT_CONTACT_GAP`), gutter `#12161d`, cells `#1c222c`, default columns `ceil(sqrt(count))`. Sprites render at native size when they fit inside `cellSize - 2 * max(4, floor(cellSize * 0.06))` (176 px at defaults), otherwise they are downscaled with an alpha-aware area box filter.
 
 ## CLI reference
 
@@ -242,21 +238,36 @@ Inputs may be PNG files, directories (all top-level `*.png` files inside are pro
 | `--no-scene` | auto | Disable automatic scene mode and always use the flat-sheet pipeline. |
 | `--inner-tolerance <n>` | `26` | Max RGB distance from the inner background center. |
 | `--outer-tolerance <n>` | `28` | Max RGB distance from the outer margin center. |
+| `--min-background-area <n>` | `300` | Keep the largest background candidate even below N pixels. |
+| `--line-length <n>` | `41` | Minimum run length in pixels for grid line detection. |
+| `--line-band-fraction <n>` | `0.2` | Share of rows/columns a line band must cover (`0..1`). |
+| `--pocket-tolerance <n>` | `22` | Max RGB distance from the background for pocket pixels. |
+| `--pocket-average-tolerance <n>` | `14.5` | Max mean RGB distance from the background for a pocket. |
+| `--pocket-min-area <n>` | `24` | Minimum area in pixels of an enclosed pocket to remove. |
+| `--pocket-min-side <n>` | `5` | Minimum width and height in pixels of a pocket to remove. |
+| `--pocket-min-fill <n>` | `0.4` | Minimum fill ratio of a pocket bounding box (`0..1`). |
+| `--pocket-max-aspect <n>` | `4` | Maximum width/height aspect ratio of a pocket. |
 | `--min-area <n>` | `80` | Drop foreground components smaller than N pixels. |
 | `--group <mode>` | `satellite` | Grouping mode: `satellite`, `bbox`, `gap`, or `none`. |
 | `--group-gap <n>` | `0` | Max bounding-box gap for `--group gap`. |
+| `--satellite-ratio <n>` | `0.25` | Max satellite area ratio relative to its parent (`0..1`). |
+| `--satellite-bbox-gap <n>` | `2` | Max bounding-box gap in pixels between a satellite and its parent. |
+| `--satellite-pixel-distance <n>` | `5` | Max nearest-pixel distance between a satellite and its parent. |
 | `--padding <n>` | `2` | Transparent padding around each cutout in pixels. |
 | `--no-lines` | off | Keep grid lines, panel separators, and the decorative frame. |
 | `--no-text` | off | Keep title banners, label pills, text, and thin rules. |
 | `--no-pockets` | off | Keep enclosed background-colored pockets. |
 | `--overlay` | off | Write `overlay.png` (QA map of every removed pixel). |
 | `--contact-sheet` | off | Write `contact-sheet.png` with all cutouts on dark cells. |
+| `--contact-columns <n>` | `ceil(sqrt(count))` | Number of columns in the contact sheet. |
+| `--contact-cell-size <n>` | `200` | Square cell size of the contact sheet in pixels. |
+| `--contact-gap <n>` | `8` | Gutter between contact sheet cells in pixels. |
 | `--no-manifest` | off | Skip writing `manifest.json`. |
 | `--json` | off | Print a machine-readable JSON summary to stdout instead of human-readable log lines. |
 | `-V, --version` | — | Print the version number. |
 | `-h, --help` | — | Print help. |
 
-Additional library-only tuning options (not exposed on the CLI): `minBackgroundArea` (`300`), `lineLength` (`41`), `lineBandFraction` (`0.2`), `pocketTolerance` (`22`), `pocketAverageTolerance` (`14.5`), `pocketMinArea` (`24`), `pocketMinSide` (`5`), `pocketMinFill` (`0.4`), `pocketMaxAspect` (`4`), `satelliteRatio` (`0.25`), `satelliteBboxGap` (`2`), `satellitePixelDistance` (`5`).
+Every `ExtractOptions` field has a matching CLI flag. Numeric flags reject non-numeric, negative, or out-of-range values (for example `--pocket-min-fill 1.5` or `--line-length 0`) with a clear error instead of silently clamping.
 
 ### Output behavior
 
@@ -301,7 +312,7 @@ Wrote sheet-sprites/contact-sheet.png (contact sheet)
 
 ```json
 {
-  "generator": { "name": "sprite-lift", "version": "1.0.0" },
+  "generator": { "name": "sprite-lift", "version": "1.1.0" },
   "source": { "file": "sheet.png", "width": 300, "height": 200 },
   "background": { "inner": "#a9bac2", "outer": "#7c8c9c", "explicit": false },
   "mode": "sheet",
@@ -572,6 +583,8 @@ writePngFile('contact-sheet.png', contact);
 | Export | Description |
 | --- | --- |
 | `detectBackground(image, options?)` | Returns `{ inner, outer, explicit, mask }`. Options: `background`, `innerTolerance`, `outerTolerance`, `minBackgroundArea`. |
+| `isTransparentCanvas(image)` | Returns true when at least half of the image pixels are transparent (alpha below 128). |
+| `isTransparencyBackedBackground(image, mask)` | Returns true when the image has transparent pixels and the background mask covers no opaque pixel. |
 | `detectLines(image, background, options?)` | Returns `{ mask, vBands, hBands, frameVBands, frameHBands }`. Options: `lineLength`, `lineBandFraction`. |
 | `labelComponents(mask, width, height, options?)` | Connected-component labeling with `connectivity: 4 \| 8`; returns `{ width, height, count, labels, stats }`. |
 | `dilateMask(mask, width, height)` | 3×3 binary dilation clipped to the image. |
@@ -581,6 +594,14 @@ writePngFile('contact-sheet.png', contact);
 | `findPockets(image, labels, drops, bg2, innerCenter, options)` | Returns `{ mask, count, pixels }` for enclosed background pockets. |
 | `groupComponents(components, options)` | Groups components into `ComponentGroup[]` with `satellite`, `bbox`, `gap`, or `none`. |
 
+### Reading order
+
+| Export | Description |
+| --- | --- |
+| `readingOrder(items)` | Returns a new array sorted into visual rows (items whose vertical centers are within `0.55 × min(height, rowHeight)` of the row anchor) and left to right within each row. |
+| `centerY(item)` | Vertical center `y + height / 2` of an orderable item. |
+| `OrderableItem` | Type accepted by `readingOrder`: `{ x: number; y: number; height: number }`. |
+
 ### Scene mode
 
 | Export | Description |
@@ -588,7 +609,7 @@ writePngFile('contact-sheet.png', contact);
 | `SCENE_AUTO_TRIGGER_SHARE` | `0.3` — foreground frame share that switches `scene: "auto"` to scene mode. |
 | `isSceneDominant(stats, pixelCount, share?)` | Returns true when the largest labeled foreground component covers at least `share` of the frame. |
 | `extractScene(image, resolved)` | Runs the scene pipeline directly with resolved options; returns `{ sprites, info, overlay }` without mutating the input. |
-| `floodBackground(image, tolerance, seedMask?)` | 4-connected smooth border flood; returns a `Uint8Array` background mask. |
+| `floodBackground(image, tolerance, seedMask?)` | 4-connected smooth border flood; transparent pixels are always background; returns a `Uint8Array` background mask. |
 | `gaussianBlur(input, width, height, sigma, radius)` | Separable Gaussian blur on a float plane with reflect-101 borders. |
 | `closeEllipse7x7(input, width, height)` | 7×7 ellipse grayscale closing (black-hat support). |
 | `boxBlurMask(mask, width, height, window)` | Mean of a 0/1 mask over a square window with reflect-101 borders. |
@@ -618,9 +639,11 @@ writePngFile('contact-sheet.png', contact);
 | `parseColorOption(value)` / `normalizeColor(value)` / `normalizeColorValue(value, name?)` | Color option parsing and validation helpers. |
 | `createImage(width, height, fill?)` / `cloneImage(image)` / `assertRgbaImage(image, name?)` | RGBA image helpers. |
 | `VERSION` | Library version string. |
+| `TRANSPARENT_ALPHA_THRESHOLD` | `128` — pixels with alpha below this value count as transparent background. |
+| `DEFAULT_CONTACT_CELL_SIZE`, `DEFAULT_CONTACT_GAP` | `200`, `8` — default contact sheet cell size and gutter in pixels. |
 | `PIXEL_KEEP`, `PIXEL_BACKGROUND`, `PIXEL_GRID`, `PIXEL_DROPPED`, `PIXEL_POCKET` | Per-pixel classification constants (`0`–`4`). |
 
-All option and result shapes are exported as TypeScript types: `RgbaImage`, `RGB`, `RGBA`, `ColorValue`, `GroupMode`, `SceneMode`, `ExtractMode`, `ExtractOptions`, `ResolvedExtractOptions`, `Rect`, `ExtractedSprite`, `LineBand`, `BackgroundInfo`, `DropReason`, `DroppedCounts`, `ExtractStats`, `ExtractInfo`, `ExtractResult`, `BackgroundDetection`, `DetectBackgroundOptions`, `LineDetection`, `DetectLinesOptions`, `ComponentStat`, `ComponentLabeling`, `LabelComponentsOptions`, `Hsv`, `HsvPlanes`, `RawComponent`, `FilterOptions`, `FilterResult`, `PocketOptions`, `PocketResult`, `GroupComponent`, `GroupOptions`, `ComponentGroup`, `ContactSheetOptions`, and more.
+All option and result shapes are exported as TypeScript types: `RgbaImage`, `RGB`, `RGBA`, `ColorValue`, `GroupMode`, `SceneMode`, `ExtractMode`, `ExtractOptions`, `ResolvedExtractOptions`, `Rect`, `ExtractedSprite`, `LineBand`, `BackgroundInfo`, `DropReason`, `DroppedCounts`, `ExtractStats`, `ExtractInfo`, `ExtractResult`, `BackgroundDetection`, `DetectBackgroundOptions`, `LineDetection`, `DetectLinesOptions`, `ComponentStat`, `ComponentLabeling`, `LabelComponentsOptions`, `Hsv`, `HsvPlanes`, `RawComponent`, `FilterOptions`, `FilterResult`, `PocketOptions`, `PocketResult`, `GroupComponent`, `GroupOptions`, `ComponentGroup`, `OrderableItem`, `ContactSheetOptions`, and more.
 
 ## Development
 
@@ -635,6 +658,8 @@ npm run dev        # tsup --watch
 GitHub Actions CI runs `typecheck`, `test`, `build`, and a CLI smoke check on **Node 18, 20, and 22** across **Ubuntu, Windows, and macOS**.
 
 Tests use synthetic PNG fixtures generated in code (decorated asset sheets and a gradient full scene) — there are no binary fixtures or network calls.
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Contributing
 

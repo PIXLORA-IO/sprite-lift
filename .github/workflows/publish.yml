@@ -24,6 +24,9 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
+      - name: Upgrade npm for OIDC trusted publishing
+        run: npm install -g npm@latest
+
       - name: Verify tag matches package version
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -36,10 +39,16 @@ jobs:
 
       - name: Publish
         env:
+          # Optional fallback token. Leave the NPM_TOKEN secret unset to publish
+          # with OIDC trusted publishing (configure PIXLORA-IO/sprite-lift and
+          # this workflow as a trusted publisher in the package settings on
+          # npmjs.com).
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::Repository secret NPM_TOKEN is not configured. Add an npm granular access token with publish rights for sprite-lift under Settings -> Secrets and variables -> Actions, then re-run this workflow."
-            exit 1
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            echo "Publishing with the NPM_TOKEN secret."
+          else
+            unset NODE_AUTH_TOKEN
+            echo "Publishing with OIDC trusted publishing."
           fi
           npm publish --provenance --access public
